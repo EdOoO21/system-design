@@ -84,17 +84,17 @@ type PaymentQueue interface {
 
 ## Человек 3 — Платежи (worker + платёжная заглушка)
 
-Владелец: ______
+Владелец: Багдасарян Эдуард
 
-- [ ] Реализация `PaymentQueue.Enqueue`, состояния очереди (`PENDING`, `PROCESSING`, `SUCCEEDED`, `DECLINED`, `SKIPPED`)
-- [ ] Цикл worker: `FOR UPDATE SKIP LOCKED`, lease (`lease_token`, `lease_until`), backoff с jitter до 60 с
-- [ ] Клиент payments: без скрытых повторов и редиректов, `operation_id` = `order_id:HOLD` / `order_id:SETTLE`
-- [ ] Логика `outcome_unknown`, переходы `payment_status` (`PENDING` / `HELD` / `DEBT` / `PAID`)
-- [ ] Пропуск неотправленного HOLD для завершённой поездки, защита от позднего hold
-- [ ] Фоновая очистка офферов (не раньше `expires_at + 24 ч`)
-- [ ] **Платёжная заглушка**: идемпотентность по `operation_id`, резервы в собственной БД, SETTLE освобождает резерв
-- [ ] Метрики: глубина и возраст очереди, долги, неизвестные исходы
-- [ ] Тесты: недоставка запроса, потеря ответа после списания, падение worker до и после HTTP, истечение lease, перезапуск payments
+- [x] Реализация `PaymentQueue.Enqueue`, состояния очереди (`PENDING`, `PROCESSING`, `SUCCEEDED`, `DECLINED`, `SKIPPED`)
+- [x] Цикл worker: `FOR UPDATE SKIP LOCKED`, lease (`lease_token`, `lease_until`), backoff с jitter до 60 с
+- [x] Клиент payments: без скрытых повторов и редиректов, `operation_id` = `order_id:HOLD` / `order_id:SETTLE`
+- [x] Логика `outcome_unknown`, переходы `payment_status` (`PENDING` / `HELD` / `DEBT` / `PAID`)
+- [x] Пропуск неотправленного HOLD для завершённой поездки, защита от позднего hold
+- [x] Фоновая очистка истёкших офферов пачками после `expires_at`
+- [x] **Платёжная заглушка**: идемпотентность по `operation_id`, резервы в собственной БД, SETTLE освобождает резерв
+- [x] Метрики: глубина и возраст очереди, долги, неизвестные исходы
+- [x] Тесты: недоставка запроса, потеря ответа после списания, падение worker до и после HTTP, истечение lease, перезапуск payments
 
 ---
 

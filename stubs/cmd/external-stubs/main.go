@@ -1,0 +1,53 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/EdOoO21/system-design/internal/platform"
+	paymentstub "github.com/EdOoO21/system-design/stubs/payments"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func run(ctx context.Context) error {
+	dsn := os.Getenv("PAYMENTS_DATABASE_URL")
+	if dsn == "" {
+		return errors.New("PAYMENTS_DATABASE_URL is required")
+	}
+	db, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	mux := http.NewServeMux()
+	paymentstub.New(db, 100_000, nil).Register(mux)
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		probe, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if db.Ping(probe) != nil {
+			http.Error(w, "payments unavailable", 503)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	addr := os.Getenv("STUBS_ADDR")
+	if addr == "" {
+		addr = ":8081"
+	}
+	return platform.Serve(ctx, addr, mux)
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("external-stubs stopped", "error", err)
+		os.Exit(1)
+	}
+}
