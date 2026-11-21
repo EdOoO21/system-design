@@ -23,11 +23,24 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /payments/operations", s.serve)
 }
 
-func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
-	var req payments.Request
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+func decodeRequest(body io.Reader) (payments.Request, bool) {
+	// A zero amount is valid only when explicitly supplied.
+	var input struct {
+		payments.Request
+		Amount *int64 `json:"amount"`
+	}
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || !req.Valid() {
+	if dec.Decode(&input) != nil || input.Amount == nil || dec.Decode(&struct{}{}) != io.EOF {
+		return payments.Request{}, false
+	}
+	input.Request.Amount = *input.Amount
+	return input.Request, input.Request.Valid()
+}
+
+func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeRequest(http.MaxBytesReader(w, r.Body, 8192))
+	if !ok {
 		respond(w, 400, "INVALID_REQUEST")
 		return
 	}

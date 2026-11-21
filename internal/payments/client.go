@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,6 +49,11 @@ func (c *Client) send(ctx context.Context, r Request, trace string) delivery {
 	if err != nil {
 		return delivery{notSent, "ENCODING_ERROR"}
 	}
+	// The transport reports GotConn before it can write the payment request.
+	var gotConn atomic.Bool
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { gotConn.Store(true) },
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return delivery{notSent, "REQUEST_ERROR"}
@@ -60,9 +66,8 @@ func (c *Client) send(ctx context.Context, r Request, trace string) delivery {
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		var op *net.OpError
-		if errors.As(err, &op) && op.Op == "dial" {
-			return delivery{notSent, "DIAL_FAILED"}
+		if !gotConn.Load() {
+			return delivery{notSent, "NO_CONNECTION"}
 		}
 		return delivery{uncertain, "NO_RESPONSE"}
 	}

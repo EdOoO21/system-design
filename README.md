@@ -11,4 +11,6 @@
 | Платёжная часть external-stubs | `go run ./stubs/cmd/external-stubs` | `PAYMENTS_DATABASE_URL`, `STUBS_ADDR` (по умолчанию `:8081`). `GET /ready` проверяет платёжную БД. |
 | Воркер | `go run ./cmd/worker` | `RENTAL_DATABASE_URL`, `PAYMENTS_URL` (адрес external-stubs), `WORKER_ADDR` (по умолчанию `:9090`). `GET /metrics` отдаёт размер и возраст очереди, число долгов и неизвестных исходов. |
 
+Счётчик `rental_worker_db_pool_wait_seconds_total` показывает суммарное время ожидания соединения с PostgreSQL для запросов, которые его получили. Если за секунду соединение для сбора метрик не освободилось или SQL-запрос завершился ошибкой, `/metrics` возвращает HTTP 200 со счётчиком пула и `rental_payment_queue_metrics_available 0`. Когда очередь прочитана, значение равно 1 и в ответе есть метрики платежей.
+
 Интерфейс для заказов и тип операции находятся в `internal/payments`. Обработчик заглушки подключается к общему HTTP-сервису через `stubs/payments.Service.Register`. Для тестов конструктор принимает функцию выбора сбоя. К ней можно подключить настройки общей ручки `/admin/faults`.

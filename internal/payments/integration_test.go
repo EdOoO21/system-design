@@ -392,6 +392,74 @@ func TestProviderReservesAndReplay(t *testing.T) {
 	f.money(t, 100, 0)
 }
 
+func TestProviderRequiresExplicitAmount(t *testing.T) {
+	f := setup(t)
+	f.serve(t, nil)
+	id := uuid.New()
+	status, code, err := post(f.server.URL, request(id, p.Hold, 200))
+	check(t, err)
+	if status != http.StatusOK || code != p.OK {
+		t.Fatalf("HOLD: %d %s", status, code)
+	}
+	settle := request(id, p.Settle, 70)
+	for _, amountField := range []string{"", `,"amount":null`} {
+		body := fmt.Sprintf(`{"operation_id":%q,"order_id":%q,"user_id":"rider","type":"SETTLE"%s}`,
+			settle.OperationID, id.String(), amountField)
+		res, err := http.Post(f.server.URL+"/payments/operations", "application/json", strings.NewReader(body))
+		check(t, err)
+		var reply p.Reply
+		err = json.NewDecoder(res.Body).Decode(&reply)
+		res.Body.Close()
+		check(t, err)
+		if res.StatusCode != http.StatusBadRequest || reply.Code != "INVALID_REQUEST" {
+			t.Fatalf("amount field %q: %d %s", amountField, res.StatusCode, reply.Code)
+		}
+	}
+	f.money(t, 1000, 200)
+	scalar(t, f.bank, 0, "SELECT count(*) FROM receipts WHERE operation_id=$1", settle.OperationID)
+	status, code, err = post(f.server.URL, settle)
+	check(t, err)
+	if status != http.StatusOK || code != p.OK {
+		t.Fatalf("corrected SETTLE: %d %s", status, code)
+	}
+	f.money(t, 930, 0)
+}
+
+func TestMetricsWhenPoolIsFull(t *testing.T) {
+	f := setup(t)
+	cfg := f.orders.Config()
+	cfg.MaxConns = 1
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	check(t, err)
+	defer pool.Close()
+	held, err := pool.Acquire(t.Context())
+	check(t, err)
+	defer held.Release()
+
+	// Bound the scrape even if the queue query cannot acquire a connection.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	res := httptest.NewRecorder()
+	p.Metrics(pool)(res, httptest.NewRequestWithContext(ctx, http.MethodGet, "/metrics", nil))
+	stats := pool.Stat()
+	if stats.EmptyAcquireWaitTime() <= 0 {
+		t.Fatal("opening the first connection should record a pool wait")
+	}
+	waitMetric := fmt.Sprintf("rental_worker_db_pool_wait_seconds_total %g\n", stats.EmptyAcquireWaitTime().Seconds())
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), waitMetric) ||
+		!strings.Contains(res.Body.String(), "rental_payment_queue_metrics_available 0\n") ||
+		strings.Contains(res.Body.String(), "rental_payment_queue_depth ") {
+		t.Fatalf("metrics with a saturated pool: %d %s", res.Code, res.Body.String())
+	}
+	held.Release()
+	res = httptest.NewRecorder()
+	p.Metrics(pool)(res, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "rental_payment_queue_metrics_available 1\n") ||
+		!strings.Contains(res.Body.String(), "rental_payment_queue_depth 0\n") {
+		t.Fatalf("metrics after releasing the connection: %d %s", res.Code, res.Body.String())
+	}
+}
+
 func TestFinalDeclineAndFreeCancellation(t *testing.T) {
 	f := setup(t)
 	f.serve(t, nil)

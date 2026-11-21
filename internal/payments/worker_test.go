@@ -2,6 +2,7 @@ package payments
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -71,5 +72,60 @@ func TestNoRedirectOrHiddenRetry(t *testing.T) {
 		if got.kind != uncertain || calls.Load() != 1 {
 			t.Fatalf("drop=%t result=%v calls=%d", drop, got, calls.Load())
 		}
+	}
+}
+
+func TestSettleTimeoutBeforeConnection(t *testing.T) {
+	client, err := NewClient("http://payments.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseDial := make(chan struct{})
+	defer close(releaseDial)
+	client.http.Transport = &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-releaseDial:
+			return nil, context.Canceled
+		}
+	}}
+	client.http.Timeout = 100 * time.Millisecond
+	op := job{Request: Request{OrderID: uuid.New(), UserID: "rider", Type: Settle, Amount: 70}}
+	op.OperationID = op.Key()
+	result := client.send(t.Context(), op.Request, "")
+	if result.kind != notSent {
+		t.Fatalf("no connection established, got %+v", result)
+	}
+	state, pay, unknown := transition(op, result)
+	if state != "PENDING" || pay != "DEBT" || unknown {
+		t.Fatalf("first attempt: %s, %s, unknown=%t", state, pay, unknown)
+	}
+	op.unknown = true
+	state, pay, unknown = transition(op, result)
+	if state != "PENDING" || pay != "PENDING" || !unknown {
+		t.Fatalf("after an earlier lost reply: %s, %s, unknown=%t", state, pay, unknown)
+	}
+}
+
+func TestSettleTimeoutAfterRequest(t *testing.T) {
+	var received atomic.Bool
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		received.Store(true)
+		<-release
+	}))
+	defer server.Close()
+	defer close(release)
+	client, err := NewClient(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := job{Request: Request{OrderID: uuid.New(), UserID: "rider", Type: Settle, Amount: 70}}
+	op.OperationID = op.Key()
+	result := client.send(t.Context(), op.Request, "")
+	state, pay, unknown := transition(op, result)
+	if !received.Load() || result.kind != uncertain || state != "PENDING" || pay != "PENDING" || !unknown {
+		t.Fatalf("received=%t, result=%+v, state=%s, payment=%s, unknown=%t", received.Load(), result, state, pay, unknown)
 	}
 }
