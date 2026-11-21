@@ -40,8 +40,13 @@ func Price(minute, unlock, deposit int64, charge int, surge, discount string, su
 	if subscribed {
 		unlock = 0
 	}
+	minute = p.IntPart()
+	// At the first paid second (5 s), floor(5 * minute / 60) is minute / 12.
+	if minute/12 > math.MaxInt64-unlock {
+		return 0, 0, 0, errPrice
+	}
 	if trusted {
 		deposit = 0
 	}
-	return p.IntPart(), unlock, deposit, nil
+	return minute, unlock, deposit, nil
 }

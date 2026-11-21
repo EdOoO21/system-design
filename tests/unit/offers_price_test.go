@@ -1,6 +1,7 @@
 package unit_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/EdOoO21/system-design/internal/offers"
@@ -38,5 +39,27 @@ func TestPrice(t *testing.T) {
 func TestPriceRejectsInt64Overflow(t *testing.T) {
 	if _, _, _, err := offers.Price(1<<62, 0, 0, 50, "2", "1", false, false); err == nil {
 		t.Fatal("accepted final price of 2^63 kopecks")
+	}
+}
+
+func TestPriceAtFirstPaidSecond(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		base, unlock       int64
+		surge, discount    string
+		subscribed, wantOK bool
+	}{
+		{"one kopeck above maximum fare", 60, math.MaxInt64 - 4, "1", "1", false, false},
+		{"exact maximum fare", 60, math.MaxInt64 - 5, "1", "1", false, true},
+		{"subscription waives unlock", 60, math.MaxInt64, "1", "1", true, true},
+		// Successive floors give 12 then 11 kopecks/minute. At five seconds only the unlock fee is due.
+		{"rounded minute below twelve", 11, math.MaxInt64, "1.18", "0.97", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, err := offers.Price(tc.base, tc.unlock, 900, 27, tc.surge, tc.discount, tc.subscribed, false)
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("Price error = %v, want accepted = %t", err, tc.wantOK)
+			}
+		})
 	}
 }

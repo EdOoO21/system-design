@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -30,10 +29,10 @@ func run(ctx context.Context) error {
 	}
 	db, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		return err
+		return errors.New("invalid RENTAL_DATABASE_URL")
 	}
 	defer db.Close()
-	svc := offers.New(ctx, db, strings.TrimRight(base.String(), "/"))
+	svc := offers.New(ctx, db, base.String())
 	mux := http.NewServeMux()
 	svc.Register(mux)
 	mux.HandleFunc("GET /metrics", svc.Metrics)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -121,48 +120,36 @@ func New(ctx context.Context, db *pgxpool.Pool, sourcesURL string) *Service {
 
 type sourceData interface{ valid(id string) bool }
 
-func (s *Service) read(ctx context.Context, name, path, id string, out sourceData) (err error) {
+func (s *Service) read(ctx context.Context, name, path, id string, out sourceData) (ok bool) {
 	start := time.Now()
-	defer func() { s.metrics.observeSource(name, err == nil, time.Since(start)) }()
+	defer func() { s.metrics.observeSource(name, ok, time.Since(start)) }()
 	addr := s.base + path
 	if id != "" {
 		addr += "?id=" + url.QueryEscape(id)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr, nil)
 	if err != nil {
-		return err
+		return false
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return err
+		return false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s returned HTTP %d", name, resp.StatusCode)
+		return false
 	}
 	const maxResponse = 16 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	if err != nil {
-		return err
+	if err != nil || len(body) > maxResponse || !utf8.Valid(body) {
+		return false
 	}
-	if len(body) > maxResponse {
-		return errors.New("source response too large")
-	}
-	if !utf8.Valid(body) {
-		return errors.New("invalid UTF-8 in source response")
-	}
-	if err := json.Unmarshal(body, out); err != nil {
-		return err
-	}
-	if !out.valid(id) {
-		return errors.New("invalid source fields")
-	}
-	return nil
+	return json.Unmarshal(body, out) == nil && out.valid(id)
 }
 
 func (s *Service) refresh(ctx context.Context) {
 	var c config
-	if s.read(ctx, "configs", "/configs", "", &c) == nil {
+	if s.read(ctx, "configs", "/configs", "", &c) {
 		c.loadedAt = time.Now()
 		s.config.Store(&c)
 	}
@@ -172,15 +159,15 @@ func (s *Service) zone(ctx context.Context, id string, ttl time.Duration) (tarif
 	if err := ctx.Err(); err != nil {
 		return tariff{}, err
 	}
-	cached, ok := s.cache.Get(id)
-	if ok && time.Since(cached.loaded) < ttl {
+	cached, found := s.cache.Get(id)
+	switch {
+	case !found:
+		s.metrics.cache.WithLabelValues("miss").Inc()
+	case time.Since(cached.loaded) < ttl:
 		s.metrics.cache.WithLabelValues("hit").Inc()
 		return cached.tariff, nil
-	}
-	if ok {
+	default:
 		s.metrics.cache.WithLabelValues("expiry").Inc()
-	} else {
-		s.metrics.cache.WithLabelValues("miss").Inc()
 	}
 	// Each waiter can leave independently. The upstream call is bounded by the
 	// service lifetime and the HTTP timeout, even if the first waiter disconnects.
@@ -189,7 +176,7 @@ func (s *Service) zone(ctx context.Context, id string, ttl time.Duration) (tarif
 			return latest.tariff, nil
 		}
 		var t tariff
-		if s.read(s.lifetime, "tariff-zones", "/tariff-zone-data", id, &t) != nil {
+		if !s.read(s.lifetime, "tariff-zones", "/tariff-zone-data", id, &t) {
 			return nil, errTariff
 		}
 		s.cache.Add(id, entry{t, time.Now()})
@@ -213,38 +200,33 @@ func (s *Service) quote(ctx context.Context, userID, scooterID string) (Offer, e
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	type profile struct{ subscribed, trusted, fallback bool }
-	profiles := make(chan profile, 1)
+	var u user
+	profileReady := make(chan bool, 1)
 	go func() {
-		var u user
-		if s.read(ctx, "users", "/user-profile", userID, &u) != nil {
-			profiles <- profile{fallback: true}
-			return
-		}
-		profiles <- profile{subscribed: *u.Subscribed, trusted: *u.Trusted}
+		profileReady <- s.read(ctx, "users", "/user-profile", userID, &u)
 	}()
 	var sc scooter
-	if s.read(ctx, "scooters", "/scooter-data", scooterID, &sc) != nil {
+	if !s.read(ctx, "scooters", "/scooter-data", scooterID, &sc) {
 		return Offer{}, errScooter
 	}
 	t, err := s.zone(ctx, sc.Zone, time.Duration(c.TTL)*time.Second)
 	if err != nil {
 		return Offer{}, err
 	}
-	u := <-profiles
+	profileOK := <-profileReady
 	if err := ctx.Err(); err != nil {
 		return Offer{}, err
 	}
 	minute, unlock, deposit, err := Price(*t.Minute, *t.Unlock, *t.Deposit, *sc.Charge,
-		c.Surge, c.Discount, u.subscribed, u.trusted)
+		c.Surge, c.Discount, profileOK && *u.Subscribed, profileOK && *u.Trusted)
 	if err != nil {
 		return Offer{}, errTariff
 	}
-	if u.fallback {
+	if !profileOK {
 		s.metrics.fallback.Inc()
 	}
 	return Offer{
 		ScooterID: scooterID, ZoneID: sc.Zone, PricePerMinute: minute,
-		PriceUnlock: unlock, Deposit: deposit, UserFallback: u.fallback,
+		PriceUnlock: unlock, Deposit: deposit, UserFallback: !profileOK,
 	}, nil
 }

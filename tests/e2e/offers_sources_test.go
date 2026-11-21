@@ -3,12 +3,44 @@
 package e2e_test
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestOfferRetryAfterUnbillableTariff(t *testing.T) {
+	db := database(t)
+	startWithUnlock := func(unlock int64) *fixture {
+		return start(t, db, func(w http.ResponseWriter, r *http.Request, _ int) bool {
+			switch r.URL.Path {
+			case userPath:
+				fmt.Fprint(w, `{"id":"u","has_subscription":false,"trusted":false}`)
+			case tariffPath:
+				fmt.Fprintf(w, `{"id":"centre","price_per_minute":60,"price_unlock":%d,"default_deposit":900}`, unlock)
+			default:
+				return false
+			}
+			return true
+		})
+	}
+	f := startWithUnlock(math.MaxInt64)
+	f.post("u", "retry", "s").problem(t, 503, "TARIFF_UNAVAILABLE")
+	var rows int
+	if err := db.QueryRow(context.Background(), "SELECT count(*) FROM offers").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("saved rows after tariff failure: %d (%v)", rows, err)
+	}
+
+	// A fresh API instance reads the corrected tariff into an empty zone cache.
+	restarted := startWithUnlock(300)
+	o := restarted.post("u", "retry", "s").offer(t, 201)
+	if o.Minute != 60 || o.Unlock != 300 || o.Deposit != 900 || o.Fallback {
+		t.Fatalf("wrong offer after tariff recovery: %+v", o)
+	}
+}
 
 func TestUnavailableAndMalformedSources(t *testing.T) {
 	db := database(t)
