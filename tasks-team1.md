@@ -27,7 +27,7 @@ k6/                 → сценарии нагрузки
 ```go
 // offers → orders: заказ блокирует оффер внутри своей транзакции
 type OfferStore interface {
-    LockForStart(ctx context.Context, tx pgx.Tx, offerID uuid.UUID) (Offer, error)
+    LockForStart(ctx context.Context, tx pgx.Tx, offerID uuid.UUID, userID string) (Offer, error)
 }
 
 // orders → payments: заказ ставит платёжную операцию в очередь внутри своей транзакции
@@ -56,14 +56,16 @@ type PaymentQueue interface {
 
 Владелец: ______
 
-- [ ] HTTP-клиенты `scooters`, `users`, `tariff-zones`, `configs`: таймаут 300 мс, независимые вызовы параллельно
-- [ ] Снимок конфига: обновление раз в 60 с, значения по умолчанию при холодном старте, валидация, last-good при сбоях
-- [ ] LRU-кэш зон (`hashicorp/golang-lru`) с TTL из конфига + `singleflight`
-- [ ] Фоллбэк `users`: без подписки и доверия (жадный прайсинг)
-- [ ] Расчёт цены: surge, скидка за низкий заряд, подписка, доверие; `decimal`, копейки
-- [ ] `POST /offers` с `Idempotency-Key`, TTL оффера, реализация `OfferStore.LockForStart`
-- [ ] Метрики: срабатывания фоллбэка, hit/miss/expiry кэша зон, возраст конфига, использование defaults
-- [ ] Тесты: формула цены (заряд 27/28%, подписка, доверие, округление), отказ каждого источника
+- [x] HTTP-клиенты `scooters`, `users`, `tariff-zones`, `configs`: таймаут 300 мс, независимые вызовы параллельно
+- [x] Снимок конфига: обновление раз в 60 с, значения по умолчанию при холодном старте, валидация, last-good при сбоях
+- [x] LRU-кэш зон (`hashicorp/golang-lru`) с TTL из конфига + `singleflight`
+- [x] Фоллбэк `users`: без подписки и доверия (жадный прайсинг)
+- [x] Расчёт цены: surge, скидка за низкий заряд, подписка, доверие; `decimal`, копейки
+- [x] `POST /offers` с `Idempotency-Key`, TTL оффера, реализация `OfferStore.LockForStart`
+- [x] Метрики: срабатывания фоллбэка, hit/miss/expiry кэша зон, возраст конфига, использование defaults
+- [x] Тесты: формула цены (заряд 27/28%, подписка, доверие, округление), отказ каждого источника
+
+[Запуск API, контракты с заказами и источниками, карта тестов](docs/offers.md)
 
 ---
 

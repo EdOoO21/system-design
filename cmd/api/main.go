@@ -1,0 +1,90 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/EdOoO21/system-design/internal/offers"
+	"github.com/EdOoO21/system-design/internal/platform"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func run(ctx context.Context) error {
+	dsn := os.Getenv("RENTAL_DATABASE_URL")
+	if dsn == "" {
+		return errors.New("RENTAL_DATABASE_URL is required")
+	}
+	base, err := url.Parse(os.Getenv("SOURCES_URL"))
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" || base.RawQuery != "" || base.Fragment != "" {
+		return errors.New("SOURCES_URL must be an HTTP base URL")
+	}
+	db, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	svc := offers.New(ctx, db, strings.TrimRight(base.String(), "/"))
+	mux := http.NewServeMux()
+	svc.Register(mux)
+	mux.HandleFunc("GET /metrics", svc.Metrics)
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		probe, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if _, err := db.Exec(probe, "SELECT id, expires_at FROM offers LIMIT 0"); err != nil {
+			reply(w, http.StatusServiceUnavailable, map[string]string{"code": "DATABASE_UNAVAILABLE", "description": "offers database unavailable"})
+			return
+		}
+		reply(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+	for path, allow := range map[string]string{"/offers": "POST", "/health": "GET, HEAD", "/ready": "GET, HEAD", "/metrics": "GET, HEAD"} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Allow", allow)
+			reply(w, http.StatusMethodNotAllowed, map[string]string{"code": "METHOD_NOT_ALLOWED", "description": "method not allowed"})
+		})
+	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "description": "unknown route"})
+	})
+	addr := os.Getenv("API_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	return platform.Serve(ctx, addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get("X-Request-Id")
+		if id == "" || len(id) > 128 {
+			id = uuid.NewString()
+		}
+		r.Header.Set("X-Request-Id", id)
+		w.Header().Set("X-Request-Id", id)
+		mux.ServeHTTP(w, r)
+	}))
+}
+
+func reply(w http.ResponseWriter, status int, body map[string]string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		slog.Error("api stopped", "error", err)
+		os.Exit(1)
+	}
+}
