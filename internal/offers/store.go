@@ -2,7 +2,6 @@ package offers
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,8 +21,6 @@ type Offer struct {
 }
 
 const offerColumns = `id, scooter_id, zone_id, price_per_minute, price_unlock, deposit, expires_at, user_fallback`
-const byRequestKey = ` WHERE user_id = $1 AND request_key = $2`
-const selectByKey = "SELECT " + offerColumns + " FROM offers" + byRequestKey
 
 func readOffer(row pgx.Row) (Offer, error) {
 	var o Offer
@@ -48,51 +45,12 @@ func (Store) LockForStart(ctx context.Context, tx pgx.Tx, offerID uuid.UUID, use
 		FROM offers WHERE id = $1 AND user_id = $2 FOR UPDATE`, offerID, userID))
 }
 
-func (s *Service) liveOffer(ctx context.Context, userID, key string) (Offer, error) {
-	return readOffer(s.db.QueryRow(ctx, selectByKey+" AND expires_at > clock_timestamp()", userID, key))
-}
-
-func (s *Service) getOrCreate(ctx context.Context, userID, key, scooterID string) (Offer, bool, error) {
-	o, err := s.liveOffer(ctx, userID, key)
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return o, false, err
-	}
-
-	quote, err := s.quote(ctx, userID, scooterID)
-	if err != nil {
-		// A concurrent request may have committed the offer while the source was failing.
-		o, lookupErr := s.liveOffer(ctx, userID, key)
-		if !errors.Is(lookupErr, pgx.ErrNoRows) {
-			return o, false, lookupErr
-		}
-		return Offer{}, false, err
-	}
-
-	var created bool
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			INSERT INTO offers (user_id, request_key, scooter_id, zone_id, price_per_minute,
-				price_unlock, deposit, user_fallback)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			ON CONFLICT (user_id, request_key) DO UPDATE SET
-				id = DEFAULT, scooter_id = EXCLUDED.scooter_id, zone_id = EXCLUDED.zone_id,
-				price_per_minute = EXCLUDED.price_per_minute, price_unlock = EXCLUDED.price_unlock,
-				deposit = EXCLUDED.deposit, user_fallback = EXCLUDED.user_fallback
-			WHERE offers.expires_at <= clock_timestamp()`, userID, key, quote.ScooterID, quote.ZoneID,
-			quote.PricePerMinute, quote.PriceUnlock, quote.Deposit, quote.UserFallback)
-		if err != nil {
-			return err
-		}
-		created = tag.RowsAffected() == 1
-		query := selectByKey
-		if created {
-			// Start the full TTL after any wait on the unique index.
-			query = `UPDATE offers SET (created_at, expires_at) = (
-				SELECT t, t + interval '120 seconds' FROM clock_timestamp() AS t
-			)` + byRequestKey + " RETURNING " + offerColumns
-		}
-		o, err = readOffer(tx.QueryRow(ctx, query, userID, key))
-		return err
-	})
-	return o, created, err
+func (s *Service) insert(ctx context.Context, userID string, q Offer) (Offer, error) {
+	return readOffer(s.db.QueryRow(ctx, `
+		INSERT INTO offers (user_id, scooter_id, zone_id, price_per_minute, price_unlock,
+			deposit, user_fallback, created_at, expires_at)
+		SELECT $1, $2, $3, $4, $5, $6, $7, t, t + interval '120 seconds'
+		FROM clock_timestamp() AS t
+		RETURNING `+offerColumns, userID, q.ScooterID, q.ZoneID, q.PricePerMinute,
+		q.PriceUnlock, q.Deposit, q.UserFallback))
 }

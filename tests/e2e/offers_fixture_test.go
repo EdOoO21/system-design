@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -25,6 +26,13 @@ import (
 
 // Each integration test owns its schema on the PostgreSQL instance named by RENTAL_TEST_URL.
 func database(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	db := databaseAt001(t)
+	applyMigration(t, db, "002_offers_drop_request_key.sql")
+	return db
+}
+
+func databaseAt001(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	ctx := context.Background()
 	url := os.Getenv("RENTAL_TEST_URL")
@@ -46,25 +54,45 @@ func database(t *testing.T) *pgxpool.Pool {
 			t.Error(err)
 		}
 	})
-	cfg, err := pgxpool.ParseConfig(url)
+	cfg, err := pgxpool.ParseConfig(withSessionParam(t, url, "search_path", schema))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema
 	cfg.MaxConns = 4
 	db, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	migration, err := os.ReadFile("../../migrations/rental/001_offers.sql")
+	applyMigration(t, db, "001_offers.sql")
+	return db
+}
+
+// Test-generated parameter names and values are plain PostgreSQL identifiers.
+func withSessionParam(t *testing.T, dsn, name, value string) string {
+	t.Helper()
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return dsn + " " + name + "=" + value
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("invalid RENTAL_TEST_URL")
+	}
+	q := u.Query()
+	q.Set(name, value)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func applyMigration(t *testing.T, db *pgxpool.Pool, name string) {
+	t.Helper()
+	migration, err := os.ReadFile("../../migrations/rental/" + name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, string(migration)); err != nil {
-		t.Fatal(err)
+	if _, err := db.Exec(t.Context(), string(migration)); err != nil {
+		t.Fatalf("apply %s: %v", name, err)
 	}
-	return db
 }
 
 const (
@@ -148,15 +176,28 @@ type reply struct {
 	err    error
 }
 
-func (f *fixture) raw(user, key string, body []byte) reply {
-	req, err := http.NewRequest(http.MethodPost, f.api.URL+"/offers", bytes.NewReader(body))
+func (f *fixture) raw(user string, body []byte, extra http.Header) reply {
+	return f.request(context.Background(), user, bytes.NewReader(body), extra)
+}
+
+func (f *fixture) request(ctx context.Context, user string, body io.Reader, extra http.Header) reply {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.api.URL+"/offers", body)
 	if err != nil {
 		return reply{err: err}
 	}
-	req.Header.Set("X-User-Id", user)
-	req.Header.Set("Idempotency-Key", key)
+	if user != "" {
+		req.Header.Set("X-User-Id", user)
+	}
+	for name, values := range extra {
+		for _, value := range values {
+			req.Header.Add(name, value)
+		}
+	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := f.api.Client().Do(req)
+	return readReply(f.api.Client().Do(req))
+}
+
+func readReply(res *http.Response, err error) reply {
 	if err != nil {
 		return reply{err: err}
 	}
@@ -165,12 +206,12 @@ func (f *fixture) raw(user, key string, body []byte) reply {
 	return reply{res.StatusCode, b, err}
 }
 
-func (f *fixture) post(user, key, scooter string) reply {
+func (f *fixture) post(user, scooter string) reply {
 	body, err := json.Marshal(map[string]string{"scooter_id": scooter})
 	if err != nil {
 		return reply{err: err}
 	}
-	return f.raw(user, key, body)
+	return f.raw(user, body, nil)
 }
 
 type offer struct {
@@ -189,9 +230,9 @@ func (r reply) expect(t *testing.T, status int) {
 	}
 }
 
-func (r reply) offer(t *testing.T, status int) offer {
+func (r reply) offer(t *testing.T) offer {
 	t.Helper()
-	r.expect(t, status)
+	r.expect(t, http.StatusOK)
 	var o offer
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(r.body, &o); err != nil {

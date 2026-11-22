@@ -42,7 +42,26 @@ func run(ctx context.Context) error {
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		probe, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		if _, err := db.Exec(probe, "SELECT id, expires_at FROM offers LIMIT 0"); err != nil {
+		var ready bool
+		// Check the permissions needed to issue an offer without writing a probe row.
+		err := db.QueryRow(probe, `
+			SELECT current_setting('transaction_read_only') = 'off'
+			   AND NOT EXISTS (
+			       SELECT id, scooter_id, zone_id, price_per_minute, price_unlock,
+			              deposit, expires_at, user_fallback FROM offers LIMIT 0
+			   )
+			   AND NOT EXISTS (
+			       SELECT 1 FROM unnest(ARRAY['user_id', 'scooter_id', 'zone_id',
+			           'price_per_minute', 'price_unlock', 'deposit', 'user_fallback',
+			           'created_at', 'expires_at']) AS written(col)
+			       WHERE NOT has_column_privilege('offers', col, 'INSERT')
+			   )
+			   AND NOT EXISTS (
+			       SELECT 1 FROM pg_catalog.pg_attribute
+			       WHERE attrelid = 'offers'::regclass
+			         AND attname = 'request_key' AND NOT attisdropped
+			   )`).Scan(&ready)
+		if err != nil || !ready {
 			reply(w, http.StatusServiceUnavailable, map[string]string{"code": "DATABASE_UNAVAILABLE", "description": "offers database unavailable"})
 			return
 		}

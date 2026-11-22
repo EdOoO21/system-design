@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestOfferRetryAfterUnbillableTariff(t *testing.T) {
 		})
 	}
 	f := startWithUnlock(math.MaxInt64)
-	f.post("u", "retry", "s").problem(t, 503, "TARIFF_UNAVAILABLE")
+	f.post("u", "s").problem(t, 503, "TARIFF_UNAVAILABLE")
 	var rows int
 	if err := db.QueryRow(context.Background(), "SELECT count(*) FROM offers").Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("saved rows after tariff failure: %d (%v)", rows, err)
@@ -36,7 +37,7 @@ func TestOfferRetryAfterUnbillableTariff(t *testing.T) {
 
 	// A fresh API instance reads the corrected tariff into an empty zone cache.
 	restarted := startWithUnlock(300)
-	o := restarted.post("u", "retry", "s").offer(t, 201)
+	o := restarted.post("u", "s").offer(t)
 	if o.Minute != 60 || o.Unlock != 300 || o.Deposit != 900 || o.Fallback {
 		t.Fatalf("wrong offer after tariff recovery: %+v", o)
 	}
@@ -76,10 +77,9 @@ func TestUnavailableAndMalformedSources(t *testing.T) {
 			}
 			for mode := int32(1); mode <= lastMode; mode++ {
 				fault.Store(mode)
-				key := fmt.Sprintf("%s-%d", tc.path, mode)
-				res := f.post("u", key, "s")
+				res := f.post("u", "s")
 				if tc.path == userPath {
-					o := res.offer(t, 201)
+					o := res.offer(t)
 					if !o.Fallback || o.Unlock != 300 || o.Deposit != 900 || o.Minute != 100 {
 						t.Fatalf("profile failure %d granted a benefit or lost fallback: %+v", mode, o)
 					}
@@ -91,16 +91,42 @@ func TestUnavailableAndMalformedSources(t *testing.T) {
 				t.Fatalf("%d source calls for %d failures", n, lastMode)
 			}
 			fault.Store(0)
-			// A temporary upstream error must leave its request key usable.
-			key := tc.path + "-1"
-			if tc.path == userPath {
-				key = "fresh-profile"
-			}
-			o := f.post("u", key, "s").offer(t, 201)
+			o := f.post("u", "s").offer(t)
 			if o.Fallback || o.Minute != 100 || o.Unlock != 0 || o.Deposit != 0 {
 				t.Fatalf("healthy sources gave %+v", o)
 			}
 		})
+	}
+}
+
+func TestOfferDeadlineWhileWaitingForProfile(t *testing.T) {
+	const user = "waiting-for-profile"
+	f := start(t, database(t), func(_ http.ResponseWriter, r *http.Request, _ int) bool {
+		if r.URL.Path != userPath || r.URL.Query().Get("id") != user {
+			return false
+		}
+		<-r.Context().Done()
+		return true
+	})
+	f.post("warmup", "s").offer(t) // The tariff for this scooter is cached.
+	before := f.sources.count(userPath)
+
+	// Give the server less time than the profile source's own 300 ms limit.
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 150*time.Millisecond)
+		defer cancel()
+		f.api.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+	}))
+	defer api.Close()
+	api.Client().Timeout = 2 * time.Second
+	res := (&fixture{api: api}).post(user, "s")
+	if f.sources.count(userPath) <= before {
+		t.Fatal("request expired before reaching the profile source")
+	}
+	res.problem(t, http.StatusServiceUnavailable, "OFFER_TIMEOUT")
+	var rows int
+	if err := f.db.QueryRow(t.Context(), "SELECT count(*) FROM offers WHERE user_id=$1", user).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("offers after deadline at profile source: %d (%v)", rows, err)
 	}
 }
 
@@ -122,14 +148,14 @@ func TestInformationSourceDeadline(t *testing.T) {
 				duration <- time.Since(began)
 				return true
 			})
-			r := f.post("u", path, "s")
+			r := f.post("u", "s")
 			switch path {
 			case configPath:
-				if o := r.offer(t, 201); o.Minute != 100 || o.Fallback {
+				if o := r.offer(t); o.Minute != 100 || o.Fallback {
 					t.Fatalf("wrong cold defaults: %+v", o)
 				}
 			case userPath:
-				if o := r.offer(t, 201); !o.Fallback || o.Unlock != 300 || o.Deposit != 900 {
+				if o := r.offer(t); !o.Fallback || o.Unlock != 300 || o.Deposit != 900 {
 					t.Fatalf("wrong profile timeout fallback: %+v", o)
 				}
 			case scooterPath:
@@ -174,7 +200,7 @@ func TestIndependentSourcesRunInParallel(t *testing.T) {
 			return true
 		}
 	})
-	o := f.post("u", "k", "s").offer(t, 201)
+	o := f.post("u", "s").offer(t)
 	if o.Fallback {
 		t.Fatal("profile could not finish while scooter request was in flight")
 	}
@@ -196,12 +222,12 @@ func TestSameZoneLoadsOnceDuringABurst(t *testing.T) {
 	})
 	done := make(chan reply, n)
 	for i := 0; i < n; i++ {
-		go func(i int) { done <- f.post("u", fmt.Sprint(i), "s") }(i)
+		go func() { done <- f.post("u", "s") }()
 	}
 	waitMetric(t, f, "rental_tariff_cache_total", n, `kind="miss"`)
 	close(release)
 	for i := 0; i < n; i++ {
-		(<-done).offer(t, 201)
+		(<-done).offer(t)
 	}
 	if calls := f.sources.count(tariffPath); calls != 1 {
 		t.Fatalf("one zone was loaded %d times for %d simultaneous offers", calls, n)

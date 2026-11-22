@@ -24,18 +24,18 @@ func TestTariffTTLDoesNotSlideAndExpiredFailureIsVisible(t *testing.T) {
 		}
 		return true
 	})
-	f.post("u", "initial", "s").offer(t, 201)
+	f.post("u", "s").offer(t)
 	loaded := time.Now()
 	outage.Store(true)
 	time.Sleep(time.Until(loaded.Add(1200 * time.Millisecond)))
-	f.post("u", "cached", "s").offer(t, 201)
+	f.post("u", "s").offer(t)
 	time.Sleep(time.Until(loaded.Add(2150 * time.Millisecond)))
-	f.post("u", "expired", "s").problem(t, 503, "TARIFF_UNAVAILABLE")
+	f.post("u", "s").problem(t, 503, "TARIFF_UNAVAILABLE")
 	if expiry, found := f.metric(t, "rental_tariff_cache_total", `kind="expiry"`); !found || expiry < 1 {
 		t.Fatalf("expired tariff was not counted: %v (found %v)", expiry, found)
 	}
 	outage.Store(false)
-	f.post("u", "expired", "s").offer(t, 201)
+	f.post("u", "s").offer(t)
 	if n := f.sources.count(tariffPath); n != 3 {
 		t.Fatalf("want initial load, failed reload, successful reload; got %d calls", n)
 	}
@@ -54,20 +54,20 @@ func TestTariffLRUEvictionAndColdRestart(t *testing.T) {
 	f := start(t, db, hook)
 	for i := 0; i < 1000; i++ {
 		zone := strconv.Itoa(i)
-		f.post("u", zone, zone).offer(t, 201)
+		f.post("u", zone).offer(t)
 	}
-	f.post("u", "touch", "0").offer(t, 201)
-	f.post("u", "new", "1000").offer(t, 201)
-	f.post("u", "hot", "0").offer(t, 201)
+	f.post("u", "0").offer(t)
+	f.post("u", "1000").offer(t)
+	f.post("u", "0").offer(t)
 	if n := f.sources.count(tariffPath); n != 1001 {
 		t.Fatalf("recently read tariff was not retained: %d loads", n)
 	}
-	f.post("u", "evicted", "1").offer(t, 201)
+	f.post("u", "1").offer(t)
 	if n := f.sources.count(tariffPath); n != 1002 {
 		t.Fatalf("least recently used zone was not evicted: %d loads", n)
 	}
 	restarted := start(t, db, hook)
-	restarted.post("u", "restart", "1").offer(t, 201)
+	restarted.post("u", "1").offer(t)
 	if n := restarted.sources.count(tariffPath); n != 1 {
 		t.Fatalf("cold process used the previous process's cache: %d loads", n)
 	}
@@ -136,10 +136,10 @@ func TestConfigRefreshKeepsSnapshotsAndLastGood(t *testing.T) {
 		}
 		return true
 	})
-	if o := f.post("u", "seed", "seed").offer(t, 201); o.Minute != 200 {
+	if o := f.post("u", "seed").offer(t); o.Minute != 200 {
 		t.Fatalf("initial price %d", o.Minute)
 	}
-	if o := good.post("u", "last-good-seed", "normal").offer(t, 201); o.Minute != 400 {
+	if o := good.post("u", "normal").offer(t); o.Minute != 400 {
 		t.Fatalf("second instance's initial price %d", o.Minute)
 	}
 	select {
@@ -151,7 +151,7 @@ func TestConfigRefreshKeepsSnapshotsAndLastGood(t *testing.T) {
 		t.Fatal("no minute refresh")
 	}
 	pending := make(chan reply, 1)
-	go func() { pending <- f.post("u", "pending", "in-flight") }()
+	go func() { pending <- f.post("u", "in-flight") }()
 	select {
 	case <-scooterBlocked:
 	case <-time.After(time.Second):
@@ -160,8 +160,8 @@ func TestConfigRefreshKeepsSnapshotsAndLastGood(t *testing.T) {
 	updated.Store(true)
 	close(publish)
 	// Wait for publication through ordinary offers. Probes use a different zone.
-	for i := 0; ; i++ {
-		o := f.post("u", fmt.Sprintf("probe-%d", i), "probe").offer(t, 201)
+	for {
+		o := f.post("u", "probe").offer(t)
 		if o.Minute == 750 {
 			break
 		}
@@ -172,14 +172,14 @@ func TestConfigRefreshKeepsSnapshotsAndLastGood(t *testing.T) {
 		}
 	}
 	close(finishScooter)
-	if o := (<-pending).offer(t, 201); o.Minute != 200 {
+	if o := (<-pending).offer(t); o.Minute != 200 {
 		t.Fatalf("in-flight quote combined settings from two snapshots: %+v", o)
 	}
-	if o := f.post("u", "new-ttl", "seed").offer(t, 201); o.Minute != 750 {
+	if o := f.post("u", "seed").offer(t); o.Minute != 750 {
 		t.Fatalf("shorter TTL did not invalidate the old zone tariff: %+v", o)
 	}
 	waitMetric(t, good, "rental_source_duration_seconds_count", 1, `source="configs"`, `result="false"`)
-	if o := good.post("u", "after-bad-reload", "normal").offer(t, 201); o.Minute != 400 {
+	if o := good.post("u", "normal").offer(t); o.Minute != 400 {
 		t.Fatalf("invalid update replaced last good config: %+v", o)
 	}
 }

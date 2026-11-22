@@ -5,6 +5,8 @@ package e2e_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"testing"
 	"time"
@@ -15,105 +17,180 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func TestOfferReplayAndReuse(t *testing.T) {
+func TestNewOffersPersistTheirOwnTerms(t *testing.T) {
 	db := database(t)
-	f := start(t, db, nil)
-	original := f.post("Ира", "ключ", "самокат-1").offer(t, 201)
 	ctx := context.Background()
-	var expires time.Time
-	var lifetime float64
-	if err := db.QueryRow(ctx, "SELECT expires_at, extract(epoch FROM expires_at-created_at) FROM offers WHERE id=$1", original.ID).Scan(&expires, &lifetime); err != nil {
-		t.Fatal(err)
-	}
-	if !expires.Equal(original.Expires) || lifetime != 120 {
-		t.Fatalf("DB expiry %v, lifetime %v seconds, HTTP expiry %v", expires, lifetime, original.Expires)
-	}
-
-	// A fresh API instance must recover the saved response even during a source outage.
-	afterRestart := start(t, db, func(w http.ResponseWriter, _ *http.Request, _ int) bool {
-		w.WriteHeader(503)
+	f := start(t, db, func(w http.ResponseWriter, r *http.Request, call int) bool {
+		switch {
+		case r.URL.Path == scooterPath && call > 1:
+			fmt.Fprint(w, `{"id":"s","zone_id":"north","charge":80}`)
+		case r.URL.Path == userPath && call > 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case r.URL.Path == tariffPath && r.URL.Query().Get("id") == "north":
+			fmt.Fprint(w, `{"id":"north","price_per_minute":240,"price_unlock":500,"default_deposit":1200}`)
+		default:
+			return false
+		}
 		return true
 	})
-	if replay := afterRestart.post("Ира", "ключ", "самокат-1").offer(t, 200); replay != original {
-		t.Fatalf("replayed offer %+v, original %+v", replay, original)
+	first := f.post("owner", "s").offer(t)
+	second := f.post("owner", "s").offer(t)
+	if first.ID == second.ID {
+		t.Fatalf("repeated request returned the same offer %s", first.ID)
 	}
-	afterRestart.post("Ира", "ключ", "самокат-2").problem(t, 409, "IDEMPOTENCY_CONFLICT")
-	other := f.post("Лена", "ключ", "самокат-1").offer(t, 201)
-	if other.ID == original.ID {
-		t.Fatal("two users shared an offer")
+	if first.Minute != 100 || first.Unlock != 0 || first.Deposit != 0 || first.Fallback {
+		t.Fatalf("first offer with profile benefits: %+v", first)
+	}
+	if second.Minute != 240 || second.Unlock != 500 || second.Deposit != 1200 || !second.Fallback {
+		t.Fatalf("new zone and unavailable profile: %+v", second)
 	}
 
-	f.expire(t, original.ID)
-	next := f.post("Ира", "ключ", "самокат-2").offer(t, 201)
-	if next.ID == original.ID || !next.Expires.After(expires) {
-		t.Fatalf("expired offer was reused: %+v", next)
+	f.api.Close()
+	restarted := start(t, db, nil)
+	if fresh := restarted.post("owner", "s").offer(t); fresh.ID == first.ID || fresh.ID == second.ID {
+		t.Fatalf("restarted API reused offer %s", fresh.ID)
 	}
-	if replay := f.post("Ира", "ключ", "самокат-2").offer(t, 200); replay != next {
-		t.Fatal("replacement offer changed on replay")
+	// Both previously issued sets of terms are still available to the orders module.
+	tx := transaction(t, restarted.db)
+	for _, tc := range []struct {
+		o    offer
+		zone string
+	}{{first, "centre"}, {second, "north"}} {
+		o := tc.o
+		locked, err := (offers.Store{}).LockForStart(ctx, tx, o.ID, "owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if locked.ID != o.ID || locked.ScooterID != "s" || locked.ZoneID != tc.zone ||
+			locked.PricePerMinute != o.Minute || locked.PriceUnlock != o.Unlock || locked.Deposit != o.Deposit ||
+			locked.UserFallback != o.Fallback || !locked.ExpiresAt.Equal(o.Expires) {
+			t.Fatalf("saved terms %+v differ from HTTP offer %+v for zone %q", locked, o, tc.zone)
+		}
 	}
-	if replay := f.post("Лена", "ключ", "самокат-1").offer(t, 200); replay != other {
-		t.Fatal("replacing one user's offer changed the other user's offer")
+}
+
+func TestOfferLifetimeStartsAtWrite(t *testing.T) {
+	f := start(t, database(t), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx := transaction(t, f.db)
+	if _, err := tx.Exec(ctx, "LOCK TABLE offers IN SHARE MODE"); err != nil {
+		t.Fatal(err)
 	}
+	pending := make(chan reply, 1)
+	go func() { pending <- f.post("owner", "s") }()
+
+	beforeRelease := awaitBlockedOfferWrite(t, ctx, tx, pending)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var o offer
+	select {
+	case r := <-pending:
+		o = r.offer(t)
+	case <-ctx.Done():
+		t.Fatal("POST /offers did not finish after releasing the lock")
+	}
+	var created, expires, after time.Time
+	err := f.db.QueryRow(ctx, "SELECT created_at, expires_at, clock_timestamp() FROM offers WHERE id=$1", o.ID).Scan(&created, &expires, &after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Before(beforeRelease) || created.After(after) || expires.Sub(created) != 120*time.Second || !expires.Equal(o.Expires) {
+		t.Fatalf("write window [%v, %v], created %v, DB expiry %v, HTTP expiry %v", beforeRelease, after, created, expires, o.Expires)
+	}
+}
+
+// Read the database clock after the writer starts waiting for this transaction's lock.
+func awaitBlockedOfferWrite(t *testing.T, ctx context.Context, tx pgx.Tx, pending <-chan reply) time.Time {
+	t.Helper()
+	for {
+		var observed time.Time
+		err := tx.QueryRow(ctx, `SELECT clock_timestamp() FROM pg_locks
+			WHERE relation = 'offers'::regclass AND mode = 'RowExclusiveLock' AND NOT granted
+			LIMIT 1`).Scan(&observed)
+		if err == nil {
+			return observed
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("observe blocked offer insert: %v", err)
+		}
+		select {
+		case r := <-pending:
+			t.Fatalf("request finished before reaching the lock: HTTP %d %s", r.status, r.body)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
+func TestAdditionalHeadersDoNotReplayOffers(t *testing.T) {
+	f := start(t, database(t), func(w http.ResponseWriter, r *http.Request, call int) bool {
+		if r.URL.Path == scooterPath && call == 4 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		return false
+	})
+	headers := http.Header{"Idempotency-Key": {"same"}, "X-Request-Id": {"same"}}
+	firstBody := []byte(`{"scooter_id":"s1"}`)
+	ids := make(map[uuid.UUID]bool)
+	for _, body := range [][]byte{firstBody, firstBody, []byte(`{"scooter_id":"s2"}`)} {
+		o := f.raw("u", body, headers).offer(t)
+		if ids[o.ID] {
+			t.Fatalf("headers caused offer %s to be reused", o.ID)
+		}
+		ids[o.ID] = true
+	}
+	f.raw("u", firstBody, headers).problem(t, 503, "SCOOTERS_UNAVAILABLE")
 }
 
 func TestConcurrentOfferCreation(t *testing.T) {
 	db := database(t)
 	instances := []*fixture{start(t, db, nil), start(t, db, nil)}
-	for _, sameScooter := range []bool{true, false} {
-		key := uuid.NewString()
-		type result struct {
-			scooter string
-			reply
+	const n = 12
+	release, results := make(chan struct{}), make(chan reply, n)
+	for i := 0; i < n; i++ {
+		go func(f *fixture) {
+			<-release
+			results <- f.post("u", "s")
+		}(instances[i%len(instances)])
+	}
+	close(release)
+	ids := make(map[uuid.UUID]bool)
+	for i := 0; i < n; i++ {
+		o := (<-results).offer(t)
+		if ids[o.ID] {
+			t.Fatalf("concurrent requests shared offer %s", o.ID)
 		}
-		const n = 12
-		release, results := make(chan struct{}), make(chan result, n)
-		for i := 0; i < n; i++ {
-			scooter := "one"
-			if !sameScooter && i%2 == 1 {
-				scooter = "two"
-			}
-			go func(f *fixture, scooter string) {
-				<-release
-				results <- result{scooter, f.post("u", key, scooter)}
-			}(instances[i%2], scooter)
+		ids[o.ID] = true
+	}
+
+	rows, err := db.Query(context.Background(), "SELECT id FROM offers WHERE user_id=$1 AND scooter_id=$2", "u", "s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
 		}
-		close(release)
-		var rows []result
-		var winner string
-		var created offer
-		for i := 0; i < n; i++ {
-			r := <-results
-			rows = append(rows, r)
-			if r.status == 201 {
-				if winner != "" {
-					t.Fatalf("multiple 201s for key %s", key)
-				}
-				winner, created = r.scooter, r.offer(t, 201)
-			}
+		if !ids[id] {
+			t.Fatalf("saved offer %s was never returned", id)
 		}
-		if winner == "" {
-			t.Fatalf("no request created an offer: %v", rows)
-		}
-		for _, r := range rows {
-			switch {
-			case r.scooter != winner:
-				r.problem(t, 409, "IDEMPOTENCY_CONFLICT")
-			case r.status != 201:
-				if o := r.offer(t, 200); o != created {
-					t.Fatalf("concurrent replay %+v, originally %+v", o, created)
-				}
-			}
-		}
-		var nrows int
-		if err := db.QueryRow(context.Background(), "SELECT count(*) FROM offers WHERE user_id=$1 AND request_key=$2", "u", key).Scan(&nrows); err != nil || nrows != 1 {
-			t.Fatalf("saved rows %d (%v)", nrows, err)
-		}
+		delete(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("HTTP returned offers missing from the database: %v", ids)
 	}
 }
 
 func TestLockForStart(t *testing.T) {
 	f := start(t, database(t), nil)
-	o := f.post("owner", "key", "scooter").offer(t, 201)
+	o := f.post("owner", "scooter").offer(t)
 	f.expire(t, o.ID)
 	ctx := context.Background()
 	store := offers.Store{}
@@ -151,43 +228,95 @@ func TestLockForStart(t *testing.T) {
 func TestInvalidOfferRequestAndDatabaseFailure(t *testing.T) {
 	f := start(t, database(t), nil)
 	const body = `{"scooter_id":"s1"}`
-	for _, tc := range []struct{ user, key, body string }{
-		{"", "k", body}, {"u", "", body}, {"u", "k", `{}`}, {"u", "k", `{`},
-		{"u", "k", `{"scooter_id":10}`}, {"u", "k", body + body},
-		{"u\xff", "k", body}, {"u", "k\xff", body}, {"u", "k", "{\"scooter_id\":\"s\xff\"}"},
+	for _, tc := range []struct{ user, body string }{
+		{"", body}, {"u", `{}`}, {"u", `{`}, {"u", `{"scooter_id":""}`},
+		{"u", `{"scooter_id":10}`}, {"u", body + body},
+		{"u\xff", body}, {"u", "{\"scooter_id\":\"s\xff\"}"},
 	} {
-		f.raw(tc.user, tc.key, []byte(tc.body)).problem(t, 400, "")
+		f.raw(tc.user, []byte(tc.body), nil).problem(t, 400, "")
 	}
 	f.db.Close()
-	f.post("u", "k", "s1").problem(t, 503, "")
+	f.post("u", "s1").problem(t, 503, "")
 }
 
-func TestOfferReplacementBoundsDatabaseLockWait(t *testing.T) {
-	f := start(t, database(t), nil)
-	expired := f.post("owner", "key", "s").offer(t, 201)
-	f.expire(t, expired.ID)
-	ctx := context.Background()
-	tx := transaction(t, f.db)
-	if _, err := (offers.Store{}).LockForStart(ctx, tx, expired.ID, "owner"); err != nil {
+// The API has two seconds from the start of the request. The client allows a
+// further 700 ms for local scheduling and delivery of the error response.
+func beginOfferBody(t *testing.T, f *fixture) (*io.PipeWriter, <-chan reply) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 2700*time.Millisecond)
+	t.Cleanup(cancel)
+	reader, writer := io.Pipe()
+	t.Cleanup(func() { writer.Close() })
+	pending := make(chan reply, 1)
+	go func() { pending <- f.request(ctx, "owner", reader, nil) }()
+	if _, err := io.WriteString(writer, `{"scooter_id":`); err != nil {
 		t.Fatal(err)
 	}
-	pending := make(chan reply, 1)
+	return writer, pending
+}
+
+func TestIncompleteOfferBodyTimesOutAndRecovers(t *testing.T) {
+	f := start(t, database(t), nil)
 	began := time.Now()
-	go func() { pending <- f.post("owner", "key", "s") }()
+	body, pending := beginOfferBody(t, f)
 	select {
 	case r := <-pending:
-		r.problem(t, 503, "")
-		if elapsed := time.Since(began); elapsed < 1500*time.Millisecond || elapsed > 3500*time.Millisecond {
-			t.Fatalf("locked replacement took %s, expected the 2 s database deadline", elapsed)
-		}
+		r.problem(t, http.StatusRequestTimeout, "REQUEST_TIMEOUT")
 	case <-time.After(4 * time.Second):
-		t.Fatal("POST /offers did not return 503 while waiting for the locked row")
+		t.Fatal("incomplete request did not return an HTTP response")
+	}
+	body.Close()
+	if elapsed := time.Since(began); elapsed < 1700*time.Millisecond {
+		t.Fatalf("incomplete request expired after %s, expected two seconds", elapsed)
+	}
+
+	var count int
+	if err := f.db.QueryRow(t.Context(), "SELECT count(*) FROM offers").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("offers after incomplete request: %d (%v)", count, err)
+	}
+	f.post("owner", "s").offer(t)
+}
+
+func TestOfferWriteTimeoutAndRecovery(t *testing.T) {
+	f := start(t, database(t), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tx := transaction(t, f.db)
+	if _, err := tx.Exec(ctx, "LOCK TABLE offers IN SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	// Reads are possible, but the database cannot insert an offer while this lock is held.
+	body, pending := beginOfferBody(t, f)
+	// Spend part of the same two-second request budget receiving valid JSON.
+	time.Sleep(1200 * time.Millisecond)
+	if _, err := io.WriteString(body, `"s"}`); err != nil {
+		t.Fatal(err)
+	}
+	body.Close()
+	awaitBlockedOfferWrite(t, ctx, tx, pending)
+	select {
+	case r := <-pending:
+		r.problem(t, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE")
+	case <-ctx.Done():
+		t.Fatal("POST /offers did not report database unavailability")
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if retried := f.post("owner", "key", "s").offer(t, 201); retried.ID == expired.ID {
-		t.Fatal("retry after releasing the lock returned the expired offer")
+	// A second table lock waits behind any still-pending insert from the failed request.
+	check := transaction(t, f.db)
+	if _, err := check.Exec(ctx, "LOCK TABLE offers IN SHARE MODE"); err != nil {
+		t.Fatal(err)
 	}
-	f.post("other", "key", "s").offer(t, 201)
+	var rows int
+	if err := check.QueryRow(ctx, "SELECT count(*) FROM offers WHERE user_id=$1 AND scooter_id=$2", "owner", "s").Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("failed POST /offers inserted %d rows", rows)
+	}
+	if err := check.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.post("owner", "s").offer(t)
 }

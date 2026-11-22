@@ -72,8 +72,8 @@ func TestOfferSourceMetrics(t *testing.T) {
 		}
 		return true
 	})
-	for _, key := range []string{"a", "b"} {
-		o := f.post("u", key, "s").offer(t, 201)
+	for i := 0; i < 2; i++ {
+		o := f.post("u", "s").offer(t)
 		if o.Minute != 100 || !o.Fallback {
 			t.Fatalf("invalid cold config or profile failure changed the quote: %+v", o)
 		}

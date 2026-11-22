@@ -39,7 +39,7 @@ type PaymentQueue interface {
 Также фиксируются:
 - схема таблиц `offers`, `orders`, `payment_operations`;
 - поле `orders.payment_status` (обновляет worker);
-- коды ошибок API (`400`, `404`, `409 OFFER_EXPIRED`, `409 SCOOTER_BUSY`, `409 IDEMPOTENCY_CONFLICT`, `503 ...`).
+- коды ошибок API (`400`, `404`, `409 OFFER_EXPIRED`, `409 SCOOTER_BUSY`, `503 ...`).
 
 ---
 
@@ -61,7 +61,7 @@ type PaymentQueue interface {
 - [x] LRU-кэш зон (`hashicorp/golang-lru`) с TTL из конфига + `singleflight`
 - [x] Фоллбэк `users`: без подписки и доверия (жадный прайсинг)
 - [x] Расчёт цены: surge, скидка за низкий заряд, подписка, доверие; `decimal`, копейки
-- [x] `POST /offers` с `Idempotency-Key`, TTL оффера, реализация `OfferStore.LockForStart`
+- [x] `POST /offers`: новый оффер при каждом запросе, срок действия 120 секунд, реализация `OfferStore.LockForStart`
 - [x] Метрики: срабатывания фоллбэка, hit/miss/expiry кэша зон, возраст конфига, использование defaults
 - [x] Тесты: формула цены (заряд 27/28%, подписка, доверие, округление), отказ каждого источника
 
