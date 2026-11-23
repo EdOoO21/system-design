@@ -104,13 +104,13 @@ type PaymentQueue interface {
 
 Владелец: ______
 
-- [ ] Заглушки `scooters`, `tariff-zones`, `users`, `configs`
-- [ ] `POST /admin/faults`: задержка и доля ошибок отдельно по каждой заглушке
-- [ ] Полный docker-compose: postgres с постоянным томом, миграции до старта, api, worker, stubs, prometheus, grafana
-- [ ] Дашборды Grafana по метрикам из ADR
-- [ ] k6: штатный сценарий (`constant-arrival-rate`, 10 поездок/с, 1 оффер, 100 GET, 1 финиш, поездка 60 с), удвоенный поток, холодные кэши
-- [ ] k6: сценарии отказов источников и платежей
-- [ ] Сбор графиков, шаблон отчёта о тестировании
+- [x] Заглушки `scooters`, `tariff-zones`, `users`, `configs`
+- [x] `POST /admin/faults`: задержка и доля ошибок отдельно по каждой заглушке
+- [x] Полный docker-compose: postgres с постоянным томом, миграции до старта, api, worker, stubs, prometheus, grafana
+- [x] Дашборд Grafana по метрикам из ADR
+- [x] k6: штатный сценарий (`constant-arrival-rate`, 10 поездок/с, 1 оффер, 100 GET, 1 финиш, поездка 60 с), удвоенный поток, холодный кэш
+- [x] k6: сценарии отказов источников и платежей
+- [x] [Отчёт о тестировании и графики прогона](docs/testing-report.md)
 
 ---
 

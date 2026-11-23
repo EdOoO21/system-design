@@ -12,6 +12,7 @@ import (
 
 	"github.com/EdOoO21/system-design/internal/platform"
 	paymentstub "github.com/EdOoO21/system-design/stubs/payments"
+	"github.com/EdOoO21/system-design/stubs/sources"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -26,7 +27,9 @@ func run(ctx context.Context) error {
 	}
 	defer db.Close()
 	mux := http.NewServeMux()
-	paymentstub.New(db, 100_000, nil).Register(mux)
+	faults := sources.NewFaults()
+	faults.Register(mux)
+	paymentstub.NewWithFaults(db, 100_000, faults.Payment).Register(mux)
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		probe, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
@@ -44,6 +47,7 @@ func run(ctx context.Context) error {
 }
 
 func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {

@@ -98,9 +98,16 @@ func (s *Service) apply(ctx context.Context, tx pgx.Tx, r payments.Request) (str
 type Service struct {
 	db             *pgxpool.Pool
 	initialBalance int64
-	fault          func(payments.Request) Fault
+	fault          func(context.Context, payments.Request) Fault
 }
 
 func New(db *pgxpool.Pool, initialBalance int64, fault func(payments.Request) Fault) *Service {
+	if fault == nil {
+		return NewWithFaults(db, initialBalance, nil)
+	}
+	return NewWithFaults(db, initialBalance, func(_ context.Context, req payments.Request) Fault { return fault(req) })
+}
+
+func NewWithFaults(db *pgxpool.Pool, initialBalance int64, fault func(context.Context, payments.Request) Fault) *Service {
 	return &Service{db: db, initialBalance: initialBalance, fault: fault}
 }

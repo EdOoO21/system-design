@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -97,9 +98,26 @@ func run(ctx context.Context) error {
 		}
 		r.Header.Set("X-Request-Id", id)
 		w.Header().Set("X-Request-Id", id)
-		mux.ServeHTTP(w, r)
+		start := time.Now()
+		response := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		mux.ServeHTTP(response, r)
+		if strings.HasPrefix(r.Pattern, "GET /orders/") || strings.HasPrefix(r.Pattern, "POST /orders/") {
+			svc.ObserveHTTP(r.Pattern, response.status, time.Since(start))
+		}
 	}))
 }
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func reply(w http.ResponseWriter, status int, body map[string]string) {
 	w.Header().Set("Content-Type", "application/json")
