@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/EdOoO21/system-design/internal/payments"
+	"github.com/EdOoO21/system-design/internal/platform"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -28,9 +29,9 @@ func owned(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFu
 			requestID = uuid.NewString()
 		}
 		w.Header().Set("X-Request-Id", requestID)
-		userID := strings.TrimSpace(r.Header.Get("X-User-Id"))
-		if userID == "" {
-			writeError(w, http.StatusBadRequest, "BAD_REQUEST", "X-User-Id is required")
+		userID, ok := platform.UserID(r.Header)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "BAD_REQUEST", "one X-User-Id is required")
 			return
 		}
 		next(w, r.WithContext(payments.WithRequestID(r.Context(), requestID)), userID)
@@ -111,7 +112,7 @@ func databaseUnavailable(err error) bool {
 	var dbErr *pgconn.PgError
 	if errors.As(err, &dbErr) {
 		return strings.HasPrefix(dbErr.Code, "08") || strings.HasPrefix(dbErr.Code, "53") ||
-			dbErr.Code == "57P01" || dbErr.Code == "57P02" || dbErr.Code == "57P03"
+			dbErr.Code == "57P01" || dbErr.Code == "57P02" || dbErr.Code == "57P03" || dbErr.Code == "25006"
 	}
 	var connectErr *pgconn.ConnectError
 	var networkErr net.Error
@@ -119,11 +120,11 @@ func databaseUnavailable(err error) bool {
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-func writeError(w http.ResponseWriter, status int, code, message string) {
+func writeError(w http.ResponseWriter, status int, code, description string) {
 	writeJSON(w, status, struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}{code, message})
+		Code        string `json:"code"`
+		Description string `json:"description"`
+	}{code, description})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

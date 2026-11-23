@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/EdOoO21/system-design/internal/offers"
 	"github.com/EdOoO21/system-design/internal/orders"
 	"github.com/EdOoO21/system-design/internal/payments"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,7 +29,7 @@ func TestOrderRequestsWithUnavailableDatabase(t *testing.T) {
 	}
 	defer db.Close()
 	mux := http.NewServeMux()
-	orders.NewService(db, orders.PostgresOfferStore{}, payments.Queue{}).Register(mux)
+	orders.NewService(db, offers.Store{}, payments.Queue{}).Register(mux)
 	const id = "eb16f553-d3de-43c7-9d15-f57d9150cc5d"
 	requests := []struct {
 		method, path, body, user, code string

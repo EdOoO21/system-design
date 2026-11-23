@@ -1,24 +1,25 @@
 # system-design
 
-## Заказы
+## API аренды
 
-Запуск API — `go run ./cmd/api`. Задайте `RENTAL_DATABASE_URL` и при необходимости `API_ADDR` (по умолчанию `:8080`). В базе `rental` примените миграции офферов и `migrations/rental/005_orders.sql` до `migrations/rental/010_payment_operations.sql`.
+Запуск общего API офферов и заказов — `go run ./cmd/api`. Задайте `RENTAL_DATABASE_URL`, `SOURCES_URL` для информационных источников и при необходимости `API_ADDR` (по умолчанию `:8080`). В базе `rental` последовательно примените все миграции из `migrations/rental` (`001`, `002`, `005`, `010`). `GET /health` проверяет процесс, `GET /ready` — готовность БД для обслуживания API, `GET /metrics` отдаёт метрики офферов.
 
 | Метод | Запрос | Успешный ответ |
 |---|---|---|
+| `POST /offers` | `{"scooter_id":"<id>"}` | `200` с новым оффером на 120 секунд |
 | `POST /orders/create` | `{"offer_id":"<uuid>"}` | `201` для нового заказа, `200` для повтора |
 | `GET /orders/{id}` | ID заказа | `200` с текущей или итоговой суммой в копейках |
 | `POST /orders/{id}/finish` | ID заказа | `200` с итоговой суммой и текущим статусом оплаты |
 
 Для всех методов обязателен `X-User-Id`. `debt_amount` присутствует в ответе на просмотр при статусе `DEBT`. `calculated_at` для активной поездки показывает время расчёта, для завершённой совпадает с `finished_at`. Время возвращается в UTC.
 
-`orders.OfferStore.LockForStart` принимает ID оффера и владельца и блокирует строку в транзакции заказа. SQL-адаптер ожидает `offers.id` типа `uuid`, идентификаторы `user_id` и `scooter_id`, читаемые как текст, `price_per_minute`, `price_unlock` и `deposit` типа `bigint`, а также `expires_at` типа `timestamptz`. В интеграционных тестах используется минимальная схема офферов из `internal/orders/testdata/offers.sql`. `./scripts/test-payments.sh` запускает тесты заказов и платежей на PostgreSQL.
+Заказы блокируют оффер через `offers.Store.LockForStart` и записывают `HOLD` или `SETTLE` через `payments.Queue` в транзакции заказа. Контракты информационных источников описаны в [документации офферов](docs/offers.md).
+
+Для проверки нужны Go 1.25+ и Docker. `./scripts/test-payments.sh` поднимает временный PostgreSQL 17 с отдельными БД `rental` и `payments`. Он запускает тесты офферов, заказов и платежей с `-race`, включая сквозной сценарий от выдачи оффера до обработки `SETTLE`.
 
 ## Платежи
 
-Для проверки модуля нужны Go 1.25+ и Docker. Из корня репозитория запустите `./scripts/test-payments.sh`. Скрипт поднимет PostgreSQL 17 с отдельными базами и пользователями для rental и payments, применит миграции в тестовых схемах и запустит тесты с `-race`. Для таблиц заказов и офферов тест использует только поля, которые читает воркер. Контейнер удаляется после прогона.
-
-На общем стенде сначала примените миграции модулей заказов и офферов, затем `migrations/rental/010_payment_operations.sql` в базе rental. В базе payments примените `migrations/payments/001_provider.sql`.
+Для запуска платёжной заглушки примените `migrations/payments/001_provider.sql` в базе `payments`.
 
 | Процесс | Запуск | Настройки |
 |---|---|---|

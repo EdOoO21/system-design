@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EdOoO21/system-design/internal/offers"
 	"github.com/EdOoO21/system-design/internal/orders"
 	"github.com/EdOoO21/system-design/internal/payments"
 	stub "github.com/EdOoO21/system-design/stubs/payments"
@@ -84,18 +85,20 @@ type fixture struct {
 
 func setup(t *testing.T) fixture {
 	t.Helper()
-	db := testDB(t, "RENTAL_TEST_URL", "testdata/offers.sql", "../../migrations/rental/005_orders.sql",
+	db := testDB(t, "RENTAL_TEST_URL", "../../migrations/rental/001_offers.sql",
+		"../../migrations/rental/002_offers_drop_request_key.sql", "../../migrations/rental/005_orders.sql",
 		"../../migrations/rental/010_payment_operations.sql")
 	mux := http.NewServeMux()
-	orders.NewService(db, orders.PostgresOfferStore{}, payments.Queue{}).Register(mux)
+	orders.NewService(db, offers.Store{}, payments.Queue{}).Register(mux)
 	return fixture{db, mux}
 }
 
 func (f fixture) offer(t *testing.T, scooter string, ttl string) (id uuid.UUID, expiresAt time.Time) {
 	t.Helper()
 	id = uuid.New()
-	err := f.db.QueryRow(t.Context(), `INSERT INTO offers (id,user_id,scooter_id,price_per_minute,price_unlock,deposit,expires_at)
-		VALUES ($1,'rider',$2,1800,4500,5000,clock_timestamp()+$3::text::interval) RETURNING expires_at`,
+	err := f.db.QueryRow(t.Context(), `INSERT INTO offers
+		(id,user_id,scooter_id,zone_id,price_per_minute,price_unlock,deposit,user_fallback,expires_at)
+		VALUES ($1,'rider',$2,'centre',1800,4500,5000,false,clock_timestamp()+$3::text::interval) RETURNING expires_at`,
 		id, scooter, ttl).Scan(&expiresAt)
 	check(t, err)
 	return id, expiresAt

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/EdOoO21/system-design/internal/offers"
 	"github.com/EdOoO21/system-design/internal/payments"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,12 +21,12 @@ var (
 
 type Service struct {
 	db     *pgxpool.Pool
-	offers OfferStore
+	offers offers.OfferStore
 	queue  payments.PaymentQueue
 }
 
-func NewService(db *pgxpool.Pool, offers OfferStore, queue payments.PaymentQueue) *Service {
-	return &Service{db: db, offers: offers, queue: queue}
+func NewService(db *pgxpool.Pool, store offers.OfferStore, queue payments.PaymentQueue) *Service {
+	return &Service{db: db, offers: store, queue: queue}
 }
 
 type startResult struct {
