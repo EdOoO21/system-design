@@ -39,6 +39,17 @@ func run(ctx context.Context) error {
 				AND NOT EXISTS (SELECT user_id, balance, reserved FROM accounts LIMIT 0)
 				AND NOT EXISTS (SELECT order_id, user_id, reserved, closed FROM payment_orders LIMIT 0)
 				AND NOT EXISTS (SELECT operation_id, order_id, amount, result FROM receipts LIMIT 0)
+				AND NOT EXISTS (
+				    SELECT 1 FROM (VALUES
+				        ('accounts',       'INSERT', ARRAY['user_id', 'balance']),
+				        ('accounts',       'UPDATE', ARRAY['balance', 'reserved']),
+				        ('payment_orders', 'INSERT', ARRAY['order_id', 'user_id']),
+				        ('payment_orders', 'UPDATE', ARRAY['reserved', 'closed']),
+				        ('receipts',       'INSERT', ARRAY['operation_id', 'order_id', 'amount', 'result'])
+				    ) AS writes(rel, privilege, cols)
+				    CROSS JOIN LATERAL unnest(writes.cols) AS required(col)
+				    WHERE NOT has_column_privilege(writes.rel, required.col, writes.privilege)
+				)
 		`).Scan(&ready)
 		if err != nil || !ready {
 			http.Error(w, "payments unavailable", 503)

@@ -61,6 +61,17 @@ func run(ctx context.Context) error {
 			   AND NOT EXISTS (
 			       SELECT order_id, type, amount, request_id FROM payment_operations LIMIT 0
 			   )
+			   AND (
+			       -- Enqueue uses ON CONFLICT (order_id, type). PostgreSQL accepts either
+			       -- key order and INCLUDE columns, but rejects deferred arbiters.
+			       SELECT coalesce(bool_and(i.indimmediate), false)
+			       FROM pg_catalog.pg_index i
+			       JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+			       JOIN pg_catalog.pg_attribute b ON b.attrelid = i.indrelid AND b.attnum = i.indkey[1]
+			       WHERE i.indrelid = 'payment_operations'::regclass
+			         AND i.indisunique AND i.indisvalid AND i.indpred IS NULL AND i.indnkeyatts = 2
+			         AND (a.attname, b.attname) IN (('order_id', 'type'), ('type', 'order_id'))
+			   )
 			   AND NOT EXISTS (
 			       SELECT 1 FROM unnest(ARRAY['user_id', 'scooter_id', 'zone_id',
 			           'price_per_minute', 'price_unlock', 'deposit', 'user_fallback',

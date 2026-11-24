@@ -16,6 +16,7 @@ import (
 	"time"
 
 	p "github.com/EdOoO21/system-design/internal/payments"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -81,6 +82,51 @@ func TestWorkerAndProviderProcessRestart(t *testing.T) {
 	f.money(t, 99930, 0)
 	scalar(t, f.bank, 1, "SELECT count(*) FROM receipts")
 	scalar(t, f.orders, 2, "SELECT attempts FROM payment_operations")
+}
+
+func TestProviderReadinessRequiresWritePrivileges(t *testing.T) {
+	bank := testDB(t, "PAYMENTS_TEST_URL", "../../migrations/payments/001_provider.sql")
+	dsn := schemaURL(t, bank, "PAYMENTS_TEST_URL")
+	grantee := "CURRENT_USER"
+	var superuser bool
+	check(t, bank.QueryRow(t.Context(), "SELECT current_setting('is_superuser')::boolean").Scan(&superuser))
+	if superuser {
+		// A superuser bypasses every ACL. Use a read-only role in this test schema.
+		grantee = "pg_read_all_data"
+		dsn += "&role=pg_read_all_data"
+	}
+	execSQL(t, bank, "REVOKE INSERT, UPDATE ON accounts, payment_orders, receipts FROM "+grantee)
+
+	binary := filepath.Join(t.TempDir(), "external-stubs")
+	if out, err := exec.Command("go", "build", "-race", "-o", binary, "../../stubs/cmd/external-stubs").CombinedOutput(); err != nil {
+		t.Fatalf("build: %s: %v", out, err)
+	}
+	addr := freeAddr(t)
+	startProcess(t, binary, []string{"PAYMENTS_DATABASE_URL=" + dsn, "STUBS_ADDR=" + addr})
+	baseURL := "http://" + addr
+	waitUntil(t, func() bool { return httpOK(baseURL + "/configs") })
+	assertReady := func(want int) {
+		t.Helper()
+		res, err := http.Get(baseURL + "/ready")
+		check(t, err)
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("GET /ready: got %d, want %d", res.StatusCode, want)
+		}
+	}
+	assertReady(http.StatusServiceUnavailable)
+	execSQL(t, bank, "GRANT INSERT (user_id,balance), UPDATE (balance,reserved) ON accounts TO "+grantee)
+	execSQL(t, bank, "GRANT INSERT (order_id,user_id), UPDATE (reserved,closed) ON payment_orders TO "+grantee)
+	assertReady(http.StatusServiceUnavailable)
+	execSQL(t, bank, "GRANT INSERT (operation_id,order_id,amount,result) ON receipts TO "+grantee)
+	assertReady(http.StatusOK)
+	status, code, err := post(baseURL, request(uuid.New(), p.Settle, 10))
+	check(t, err)
+	if status != http.StatusOK || code != p.OK {
+		t.Fatalf("SETTLE with column grants: got %d %q", status, code)
+	}
+	execSQL(t, bank, "REVOKE UPDATE (closed) ON payment_orders FROM "+grantee)
+	assertReady(http.StatusServiceUnavailable)
 }
 
 func freeAddr(t *testing.T) string {

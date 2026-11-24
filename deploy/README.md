@@ -17,7 +17,7 @@ PostgreSQL использует постоянный том. `migrate-rental` г
 | Prometheus | `http://localhost:9090` | `PROMETHEUS_PORT` |
 | Grafana | `http://localhost:3000/d/rental` | `GRAFANA_PORT` |
 
-Порты опубликованы на `127.0.0.1`. Prometheus опрашивает API и воркер каждые 5 секунд. В Grafana доступен дашборд «Аренда самокатов». Он показывает запросы, задержки, ошибки, кэш, состояние очереди и ожидания в PostgreSQL.
+Порты опубликованы на `127.0.0.1`. Prometheus опрашивает API и каждый запущенный воркер каждые 5 секунд. Адреса воркеров он получает из DNS Docker Compose. В Prometheus запрос `up{job="rental-worker"}` показывает результат опроса каждого адреса по метке `instance`. В Grafana доступен дашборд «Аренда самокатов». Он показывает запросы, задержки, ошибки, кэш, состояние очереди и ожидания в PostgreSQL.
 
 Для сборки нужен доступ к Docker Hub и прокси Go-модулей. Другой прокси можно передать через `docker compose -f deploy/compose.yaml build --build-arg GOPROXY=<url> api`. Если образ `scooter-rental:local` уже собран, для запуска достаточно `up -d --no-build`.
 

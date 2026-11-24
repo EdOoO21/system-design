@@ -41,6 +41,24 @@ func TestAPIReadinessAcrossMigration(t *testing.T) {
 	}
 	checkReadiness(t, ready(), http.StatusOK, "status", "ready")
 
+	t.Run("queue conflict key", func(t *testing.T) {
+		for _, step := range []struct {
+			ddl    string
+			status int
+		}{
+			{"ALTER TABLE payment_operations DROP CONSTRAINT payment_operations_order_id_type_key", http.StatusServiceUnavailable},
+			{"CREATE UNIQUE INDEX partial_key ON payment_operations (order_id, type) WHERE amount > 0", http.StatusServiceUnavailable},
+			{"ALTER TABLE payment_operations ADD CONSTRAINT delayed_key UNIQUE (order_id, type) DEFERRABLE", http.StatusServiceUnavailable},
+			{"ALTER TABLE payment_operations DROP CONSTRAINT delayed_key", http.StatusServiceUnavailable},
+			{"CREATE UNIQUE INDEX queue_key ON payment_operations (type, order_id) INCLUDE (amount)", http.StatusOK},
+		} {
+			if _, err := db.Exec(t.Context(), step.ddl); err != nil {
+				t.Fatal(err)
+			}
+			ready().expect(t, step.status)
+		}
+	})
+
 	t.Run("read only connections", func(t *testing.T) {
 		readOnlyDSN := withSessionParam(t, dsn, "default_transaction_read_only", "on")
 		baseURL := startRentalAPI(t, binary, readOnlyDSN, upstream.URL)

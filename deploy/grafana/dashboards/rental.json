@@ -407,7 +407,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rental_payment_queue_depth",
+          "expr": "max(rental_payment_queue_depth)",
           "legendFormat": "Операции в очереди",
           "datasource": {
             "type": "prometheus",
@@ -416,7 +416,7 @@
         },
         {
           "refId": "B",
-          "expr": "rental_payment_unknown",
+          "expr": "max(rental_payment_unknown)",
           "legendFormat": "Неизвестный исход",
           "datasource": {
             "type": "prometheus",
@@ -425,7 +425,7 @@
         },
         {
           "refId": "C",
-          "expr": "rental_payment_debts",
+          "expr": "max(rental_payment_debts)",
           "legendFormat": "Заказы с долгом",
           "datasource": {
             "type": "prometheus",
@@ -468,7 +468,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rental_payment_queue_oldest_seconds",
+          "expr": "max(rental_payment_queue_oldest_seconds)",
           "legendFormat": "Возраст операции",
           "datasource": {
             "type": "prometheus",
@@ -521,7 +521,7 @@
         {
           "refId": "B",
           "expr": "rate(rental_worker_db_pool_wait_seconds_total[$__rate_interval])",
-          "legendFormat": "Worker · секунд ожидания в секунду",
+          "legendFormat": "Worker {{instance}} · секунд ожидания в секунду",
           "datasource": {
             "type": "prometheus",
             "uid": "rental-prometheus"
@@ -563,7 +563,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "rental_db_lock_waiters",
+          "expr": "max(rental_db_lock_waiters)",
           "legendFormat": "Сессии в ожидании блокировки",
           "datasource": {
             "type": "prometheus",
