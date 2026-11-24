@@ -1,0 +1,18 @@
+services:
+  api:
+    ports: !reset []
+  load-balancer:
+    image: haproxy:3.0-alpine
+    depends_on:
+      api:
+        condition: service_started
+    volumes:
+      - ./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - '127.0.0.1:${API_PORT:-8080}:8080'
+  k6:
+    environment:
+      API_URL: http://load-balancer:8080
+  load-test:
+    environment:
+      API_URL: http://load-balancer:8080
