@@ -1,0 +1,4 @@
+services:
+  worker:
+    environment:
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}

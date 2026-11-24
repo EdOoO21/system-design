@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -16,7 +17,24 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const defaultConcurrency = 8
+
+func workerConcurrency(value string) (int, error) {
+	if value == "" {
+		return defaultConcurrency, nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > 64 {
+		return 0, errors.New("WORKER_CONCURRENCY must be an integer between 1 and 64")
+	}
+	return n, nil
+}
+
 func run(parent context.Context) error {
+	concurrency, err := workerConcurrency(os.Getenv("WORKER_CONCURRENCY"))
+	if err != nil {
+		return err
+	}
 	dsn := os.Getenv("RENTAL_DATABASE_URL")
 	if dsn == "" {
 		return errors.New("RENTAL_DATABASE_URL is required")
@@ -37,7 +55,8 @@ func run(parent context.Context) error {
 	}
 	worker := payments.NewWorker(db, client)
 	var wg sync.WaitGroup
-	for range 4 {
+	slog.Info("starting payment worker", "concurrency", concurrency)
+	for range concurrency {
 		wg.Go(func() { worker.Run(ctx) })
 	}
 	wg.Go(func() {
