@@ -1,11 +1,14 @@
 import http from 'k6/http';
 import { check, fail, sleep } from 'k6';
-import { json, request } from './api.js';
+import { apiURL, json, request } from './api.js';
 
 const stubsURL = __ENV.STUBS_URL || 'http://localhost:8081';
 const workerURL = __ENV.WORKER_URL || 'http://localhost:9090';
 
-export const options = { vus: 1, iterations: 1, thresholds: { checks: ['rate==1'] } };
+export const options = {
+  scenarios: { faults: { executor: 'shared-iterations', vus: 1, iterations: 1, maxDuration: '3m' } },
+  thresholds: { checks: ['rate==1'] },
+};
 
 function expect(name, result) {
   if (!check(result, { [name]: (ok) => !!ok })) fail(name);
@@ -27,16 +30,29 @@ function withFault(source, config, verify) {
   }
 }
 
-function awaitState(name, condition) {
-  const deadline = Date.now() + 12_000;
+function awaitState(name, condition, timeout = 12_000, interval = 0.15) {
+  const deadline = Date.now() + timeout;
   do {
     if (condition()) {
       expect(name, true);
       return;
     }
-    sleep(0.15);
+    sleep(interval);
   } while (Date.now() < deadline);
   expect(name, false);
+}
+
+function apiMetrics() {
+  const metrics = http.get(`${apiURL}/metrics`, { timeout: '3s' });
+  if (metrics.status !== 200) fail('cannot read API metrics');
+  return metrics.body;
+}
+
+function failedConfigRefreshes(metrics) {
+  const sample = metrics.split('\n').find((line) =>
+    line.startsWith('rental_source_duration_seconds_count{') &&
+    line.includes('source="configs"') && line.includes('result="false"'));
+  return sample ? Number(sample.split(' ')[1]) : 0;
 }
 
 function checkPaymentFault(run, mode, intermediate) {
@@ -100,9 +116,21 @@ export default function () {
     const response = offer();
     expect('unavailable profile uses fallback', response.status === 200 && json(response)?.user_fallback === true);
   });
+  const baseline = offer();
+  expect('offer before configs fault', baseline.status === 200 && !!json(baseline)?.offer_id);
+  const previous = json(baseline);
+  const metricsBefore = apiMetrics();
+  expect('API loaded an initial config', /^rental_config_defaults 0$/m.test(metricsBefore));
+  const failedBefore = failedConfigRefreshes(metricsBefore);
   withFault('configs', { error_rate: 1 }, () => {
     expect('configs returns 503', http.get(`${stubsURL}/configs`, { timeout: '3s' }).status === 503);
-    expect('offer succeeds with the current config snapshot', offer().status === 200);
+    awaitState('API attempted a config refresh and recorded the failure', () =>
+      failedConfigRefreshes(apiMetrics()) > failedBefore, 70_000, 0.5);
+    const response = offer();
+    const current = json(response);
+    expect('offer keeps its prices after the failed refresh', response.status === 200 && !!current?.offer_id &&
+      current.price_per_minute === previous.price_per_minute &&
+      current.price_unlock === previous.price_unlock && current.deposit === previous.deposit);
   });
   checkPaymentFault(run, 'before_execution', 'DEBT');
   checkPaymentFault(run, 'lose_reply_after_commit', 'PENDING');

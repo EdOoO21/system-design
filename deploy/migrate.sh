@@ -1,22 +1,21 @@
 #!/bin/sh
 set -eu
 
-psql -X -v ON_ERROR_STOP=1 -d postgres <<'SQL'
+database=${MIGRATION_DATABASE:?MIGRATION_DATABASE is required}
+case "$database" in
+    rental|payments) password="${database}_demo" ;;
+    *) echo "Unknown migration database: $database" >&2; exit 1 ;;
+esac
+
+psql -X -v ON_ERROR_STOP=1 -v db="$database" -v password="$password" -d postgres <<'SQL'
 SELECT pg_advisory_lock(4001);
-SELECT 'CREATE ROLE rental LOGIN PASSWORD ''rental_demo'''
-WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rental')
+SELECT format('CREATE ROLE %I LOGIN PASSWORD %L', :'db', :'password')
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'db')
 \gexec
-SELECT 'CREATE ROLE payments LOGIN PASSWORD ''payments_demo'''
-WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'payments')
+SELECT format('CREATE DATABASE %I OWNER %I', :'db', :'db')
+WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = :'db')
 \gexec
-SELECT 'CREATE DATABASE rental OWNER rental'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'rental')
-\gexec
-SELECT 'CREATE DATABASE payments OWNER payments'
-WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'payments')
-\gexec
-REVOKE CONNECT ON DATABASE rental FROM PUBLIC;
-REVOKE CONNECT ON DATABASE payments FROM PUBLIC;
+REVOKE CONNECT ON DATABASE :"db" FROM PUBLIC;
 SQL
 
 migrate() {
@@ -49,5 +48,4 @@ SQL
     echo "$database migrations applied"
 }
 
-migrate rental rental_demo
-migrate payments payments_demo
+migrate "$database" "$password"

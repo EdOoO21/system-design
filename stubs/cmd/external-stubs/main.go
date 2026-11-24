@@ -33,7 +33,14 @@ func run(ctx context.Context) error {
 	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
 		probe, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		if db.Ping(probe) != nil {
+		var ready bool
+		err := db.QueryRow(probe, `
+			SELECT current_setting('transaction_read_only') = 'off'
+				AND NOT EXISTS (SELECT user_id, balance, reserved FROM accounts LIMIT 0)
+				AND NOT EXISTS (SELECT order_id, user_id, reserved, closed FROM payment_orders LIMIT 0)
+				AND NOT EXISTS (SELECT operation_id, order_id, amount, result FROM receipts LIMIT 0)
+		`).Scan(&ready)
+		if err != nil || !ready {
 			http.Error(w, "payments unavailable", 503)
 			return
 		}

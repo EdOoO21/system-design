@@ -5,6 +5,19 @@ x-app: &app
   pull_policy: never
   restart: unless-stopped
 
+x-migration: &migration
+  image: postgres:17-alpine
+  depends_on:
+    postgres:
+      condition: service_healthy
+  volumes:
+    - ./migrate.sh:/deploy/migrate.sh:ro
+    - ../migrations:/migrations:ro
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - tr -d '\r' < /deploy/migrate.sh | /bin/sh
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -18,30 +31,25 @@ services:
       timeout: 3s
       retries: 30
 
-  migrate:
-    image: postgres:17-alpine
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
+  migrate-rental:
+    <<: *migration
+    environment: &migration-env
       PGHOST: postgres
       PGUSER: postgres
       PGPASSWORD: postgres_demo
       PGCONNECT_TIMEOUT: 5
-    volumes:
-      - ./migrate.sh:/deploy/migrate.sh:ro
-      - ../migrations:/migrations:ro
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - tr -d '\r' < /deploy/migrate.sh | /bin/sh
+      MIGRATION_DATABASE: rental
+
+  migrate-payments:
+    <<: *migration
+    restart: on-failure
+    environment:
+      <<: *migration-env
+      MIGRATION_DATABASE: payments
 
   stubs:
     <<: *app
     command: [external-stubs]
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
     environment:
       PAYMENTS_DATABASE_URL: postgres://payments:payments_demo@postgres:5432/payments?sslmode=disable
     ports:
@@ -52,9 +60,10 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      target: app
     command: [rental-api]
     depends_on:
-      migrate:
+      migrate-rental:
         condition: service_completed_successfully
       stubs:
         condition: service_started
@@ -73,7 +82,7 @@ services:
     <<: *app
     command: [rental-worker]
     depends_on:
-      migrate:
+      migrate-rental:
         condition: service_completed_successfully
       stubs:
         condition: service_started
@@ -110,6 +119,22 @@ services:
       API_URL: http://api:8080
       STUBS_URL: http://stubs:8081
       WORKER_URL: http://worker:9090
+    volumes:
+      - ../k6:/scripts:ro
+      - ./results:/results
+
+  load-test:
+    image: scooter-rental-load:local
+    profiles: [load]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: load-test
+    pull_policy: never
+    environment:
+      API_URL: http://api:8080
+      RENTAL_DATABASE_URL: postgres://rental:rental_demo@postgres:5432/rental?sslmode=disable
+      PAYMENTS_DATABASE_URL: postgres://payments:payments_demo@postgres:5432/payments?sslmode=disable
     volumes:
       - ../k6:/scripts:ro
       - ./results:/results
