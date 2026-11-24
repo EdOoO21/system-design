@@ -32,6 +32,15 @@ func TestAPIReadinessAcrossMigration(t *testing.T) {
 	applyMigration(t, db, "010_payment_operations.sql")
 	checkReadiness(t, ready(), http.StatusOK, "status", "ready")
 
+	if _, err := db.Exec(t.Context(), "ALTER TABLE orders RENAME COLUMN started_at TO old_started_at"); err != nil {
+		t.Fatal(err)
+	}
+	checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
+	if _, err := db.Exec(t.Context(), "ALTER TABLE orders RENAME COLUMN old_started_at TO started_at"); err != nil {
+		t.Fatal(err)
+	}
+	checkReadiness(t, ready(), http.StatusOK, "status", "ready")
+
 	t.Run("read only connections", func(t *testing.T) {
 		readOnlyDSN := withSessionParam(t, dsn, "default_transaction_read_only", "on")
 		baseURL := startRentalAPI(t, binary, readOnlyDSN, upstream.URL)

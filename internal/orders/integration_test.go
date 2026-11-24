@@ -217,15 +217,18 @@ func TestConcurrentFinishAndFreeCancellation(t *testing.T) {
 	started := f.start(t, "scooter")
 	path := "/orders/" + started.OrderID.String()
 	ctx := t.Context()
-	// Fix the elapsed-time side of the threshold even if CI pauses the test.
-	execSQL(t, f.db, "UPDATE orders SET started_at=clock_timestamp()+interval '1 minute' WHERE id=$1", started.OrderID)
+	// Simulate a clock that moved backwards after the order started.
+	var storedStart time.Time
+	check(t, f.db.QueryRow(ctx, "UPDATE orders SET started_at=clock_timestamp()+interval '1 minute' WHERE id=$1 RETURNING started_at",
+		started.OrderID).Scan(&storedStart))
 	first, second := f.parallel(request(ctx, "POST", path+"/finish", "rider", ""), request(ctx, "POST", path+"/finish", "rider", ""))
 	finished := expect(t, first, 200, "")
 	if again := expect(t, second, 200, ""); finished != again || finished.OrderID != started.OrderID ||
 		finished.Status != "CANCELLED" || finished.Amount != 0 || finished.PaymentStatus != "PENDING" ||
-		finished.FinishedAt.IsZero() || finished.FinishedAt.Location() != time.UTC {
+		!finished.FinishedAt.Equal(storedStart) || finished.FinishedAt.Location() != time.UTC {
 		t.Fatalf("unexpected finish and replay: %+v %+v", finished, again)
 	}
+	assertSQL(t, f.db, true, "SELECT finished_at = started_at FROM orders WHERE id=$1", started.OrderID)
 	assertSQL(t, f.db, int64(0), "SELECT amount FROM payment_operations WHERE order_id=$1 AND type='SETTLE'", started.OrderID)
 	assertSQL(t, f.db, int64(2), "SELECT count(*) FROM payment_operations WHERE order_id=$1", started.OrderID)
 	f.start(t, "scooter")
@@ -299,6 +302,30 @@ func TestFinishReadsTimeAfterWaitingForOrder(t *testing.T) {
 	if finished.FinishedAt.Before(beforeRelease) {
 		t.Fatalf("finish used time before the lock was released: %v < %v", finished.FinishedAt, beforeRelease)
 	}
+}
+
+func TestFinishTimeoutRollsBackAndCanBeRetried(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	started := f.start(t, "scooter")
+	tx, err := f.db.Begin(ctx)
+	check(t, err)
+	defer tx.Rollback(context.Background())
+	_, err = tx.Exec(ctx, "SELECT id FROM orders WHERE id=$1 FOR UPDATE", started.OrderID)
+	check(t, err)
+	path := "/orders/" + started.OrderID.String() + "/finish"
+	expect(t, f.send(request(ctx, "POST", path, "rider", "")), 503, "DATABASE_UNAVAILABLE")
+	check(t, tx.Commit(ctx))
+
+	assertSQL(t, f.db, "ACTIVE", "SELECT status FROM orders WHERE id=$1", started.OrderID)
+	assertSQL(t, f.db, int64(0), "SELECT count(*) FROM payment_operations WHERE order_id=$1 AND type='SETTLE'", started.OrderID)
+	finished := expect(t, f.send(request(ctx, "POST", path, "rider", "")), 200, "")
+	replay := expect(t, f.send(request(ctx, "POST", path, "rider", "")), 200, "")
+	if finished != replay {
+		t.Fatalf("finish changed on replay: %+v %+v", finished, replay)
+	}
+	assertSQL(t, f.db, int64(1), "SELECT count(*) FROM payment_operations WHERE order_id=$1 AND type='SETTLE'", started.OrderID)
 }
 
 func waitForBlockedRequest(t *testing.T, ctx context.Context, db *pgxpool.Pool, blocker pgx.Tx, done <-chan *httptest.ResponseRecorder) {
