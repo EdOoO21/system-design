@@ -9,14 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 	"unicode/utf8"
-)
 
-func validLabel(s string) bool {
-	return len(s) <= 128 && utf8.ValidString(s) && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\x00\r\n")
-}
+	"github.com/EdOoO21/system-design/internal/platform"
+)
 
 type apiError struct {
 	Code        string `json:"code"`
@@ -55,8 +52,8 @@ func (s *Service) createOffer(w http.ResponseWriter, r *http.Request) (int, any)
 		slog.ErrorContext(ctx, "cannot set offer read deadline", "error", err)
 		return http.StatusInternalServerError, apiError{"INTERNAL_ERROR", "offer unavailable"}
 	}
-	userID := r.Header.Get("X-User-Id")
-	if !validLabel(userID) || len(r.Header.Values("X-User-Id")) != 1 {
+	userID, ok := platform.UserID(r.Header)
+	if !ok {
 		return http.StatusBadRequest, apiError{"BAD_REQUEST", "one X-User-Id is required"}
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
@@ -77,7 +74,7 @@ func (s *Service) createOffer(w http.ResponseWriter, r *http.Request) (int, any)
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || !validLabel(body.ScooterID) {
+	if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || !platform.ValidLabel(body.ScooterID) {
 		return http.StatusBadRequest, apiError{"BAD_REQUEST", "expected a JSON object with scooter_id"}
 	}
 

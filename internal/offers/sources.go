@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/EdOoO21/system-design/internal/platform"
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
@@ -46,7 +47,7 @@ type scooter struct {
 }
 
 func (s *scooter) valid(id string) bool {
-	return s.ID == id && validLabel(s.Zone) && s.Charge != nil && *s.Charge >= 0 && *s.Charge <= 100
+	return s.ID == id && platform.ValidLabel(s.Zone) && s.Charge != nil && *s.Charge >= 0 && *s.Charge <= 100
 }
 
 type user struct {

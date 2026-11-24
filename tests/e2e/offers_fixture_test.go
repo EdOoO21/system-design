@@ -34,17 +34,24 @@ func database(t *testing.T) *pgxpool.Pool {
 
 func databaseAt001(t *testing.T) *pgxpool.Pool {
 	t.Helper()
+	db := newDatabase(t, "RENTAL_TEST_URL")
+	applyMigration(t, db, "001_offers.sql")
+	return db
+}
+
+func newDatabase(t *testing.T, env string) *pgxpool.Pool {
+	t.Helper()
 	ctx := context.Background()
-	url := os.Getenv("RENTAL_TEST_URL")
-	if url == "" {
-		t.Fatal("integration tests require RENTAL_TEST_URL")
+	dsn := os.Getenv(env)
+	if dsn == "" {
+		t.Fatalf("integration tests require %s", env)
 	}
-	admin, err := pgxpool.New(ctx, url)
+	admin, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(admin.Close)
-	schema := "offers_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	schema := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	quoted := pgx.Identifier{schema}.Sanitize()
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+quoted); err != nil {
 		t.Fatal(err)
@@ -54,7 +61,7 @@ func databaseAt001(t *testing.T) *pgxpool.Pool {
 			t.Error(err)
 		}
 	})
-	cfg, err := pgxpool.ParseConfig(withSessionParam(t, url, "search_path", schema))
+	cfg, err := pgxpool.ParseConfig(withSessionParam(t, dsn, "search_path", schema))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +71,6 @@ func databaseAt001(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	applyMigration(t, db, "001_offers.sql")
 	return db
 }
 
@@ -76,7 +82,7 @@ func withSessionParam(t *testing.T, dsn, name, value string) string {
 	}
 	u, err := url.Parse(dsn)
 	if err != nil {
-		t.Fatal("invalid RENTAL_TEST_URL")
+		t.Fatal("invalid PostgreSQL URL")
 	}
 	q := u.Query()
 	q.Set(name, value)

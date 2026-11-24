@@ -20,6 +20,36 @@ func TestAPIReadinessAcrossMigration(t *testing.T) {
 	upstream := httptest.NewServer(&sources{calls: make(map[string]int)})
 	t.Cleanup(upstream.Close)
 
+	binary := buildRentalAPI(t)
+	dsn := db.Config().ConnString()
+	baseURL := startRentalAPI(t, binary, dsn, upstream.URL)
+	ready := func() reply { return apiReadiness(baseURL) }
+	checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
+	applyMigration(t, db, "002_offers_drop_request_key.sql")
+	checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
+	applyMigration(t, db, "005_orders.sql")
+	checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
+	applyMigration(t, db, "010_payment_operations.sql")
+	checkReadiness(t, ready(), http.StatusOK, "status", "ready")
+
+	if _, err := db.Exec(t.Context(), "ALTER TABLE orders RENAME COLUMN started_at TO old_started_at"); err != nil {
+		t.Fatal(err)
+	}
+	checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
+	if _, err := db.Exec(t.Context(), "ALTER TABLE orders RENAME COLUMN old_started_at TO started_at"); err != nil {
+		t.Fatal(err)
+	}
+	checkReadiness(t, ready(), http.StatusOK, "status", "ready")
+
+	t.Run("read only connections", func(t *testing.T) {
+		readOnlyDSN := withSessionParam(t, dsn, "default_transaction_read_only", "on")
+		baseURL := startRentalAPI(t, binary, readOnlyDSN, upstream.URL)
+		checkReadiness(t, apiReadiness(baseURL), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
+	})
+}
+
+func buildRentalAPI(t *testing.T) string {
+	t.Helper()
 	binary := filepath.Join(t.TempDir(), "api")
 	buildCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -28,17 +58,7 @@ func TestAPIReadinessAcrossMigration(t *testing.T) {
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build cmd/api: %v\n%s", err, output)
 	}
-	dsn := db.Config().ConnString()
-	ready := startAPIReadinessProbe(t, binary, dsn, upstream.URL)
-	checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
-	applyMigration(t, db, "002_offers_drop_request_key.sql")
-	checkReadiness(t, ready(), http.StatusOK, "status", "ready")
-
-	t.Run("read only connections", func(t *testing.T) {
-		readOnlyDSN := withSessionParam(t, dsn, "default_transaction_read_only", "on")
-		ready := startAPIReadinessProbe(t, binary, readOnlyDSN, upstream.URL)
-		checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
-	})
+	return binary
 }
 
 func checkReadiness(t *testing.T, r reply, status int, field, want string) {
@@ -50,7 +70,7 @@ func checkReadiness(t *testing.T, r reply, status int, field, want string) {
 	}
 }
 
-func startAPIReadinessProbe(t *testing.T, binary, dsn, sourcesURL string) func() reply {
+func startRentalAPI(t *testing.T, binary, dsn, sourcesURL string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -67,16 +87,17 @@ func startAPIReadinessProbe(t *testing.T, binary, dsn, sourcesURL string) func()
 	}
 	// testing cancels t.Context before running cleanups.
 	t.Cleanup(func() { _ = cmd.Wait() })
+	return "http://" + addr
+}
 
+func apiReadiness(baseURL string) reply {
 	client := &http.Client{Timeout: time.Second}
-	return func() reply {
-		until := time.Now().Add(5 * time.Second)
-		for {
-			r := readReply(client.Get("http://" + addr + "/ready"))
-			if r.err == nil || time.Now().After(until) {
-				return r
-			}
-			time.Sleep(25 * time.Millisecond)
+	until := time.Now().Add(5 * time.Second)
+	for {
+		r := readReply(client.Get(baseURL + "/ready"))
+		if r.err == nil || time.Now().After(until) {
+			return r
 		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }

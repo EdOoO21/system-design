@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/EdOoO21/system-design/internal/offers"
+	"github.com/EdOoO21/system-design/internal/orders"
+	"github.com/EdOoO21/system-design/internal/payments"
 	"github.com/EdOoO21/system-design/internal/platform"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,6 +37,7 @@ func run(ctx context.Context) error {
 	svc := offers.New(ctx, db, base.String())
 	mux := http.NewServeMux()
 	svc.Register(mux)
+	orders.NewService(db, offers.Store{}, payments.Queue{}).Register(mux)
 	mux.HandleFunc("GET /metrics", svc.Metrics)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		reply(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -43,12 +46,19 @@ func run(ctx context.Context) error {
 		probe, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
 		var ready bool
-		// Check the permissions needed to issue an offer without writing a probe row.
+		// Check the rental schema and permissions without writing probe rows.
 		err := db.QueryRow(probe, `
 			SELECT current_setting('transaction_read_only') = 'off'
 			   AND NOT EXISTS (
-			       SELECT id, scooter_id, zone_id, price_per_minute, price_unlock,
+			       SELECT id, user_id, scooter_id, zone_id, price_per_minute, price_unlock,
 			              deposit, expires_at, user_fallback FROM offers LIMIT 0
+			   )
+			   AND NOT EXISTS (
+			       SELECT id, offer_id, user_id, scooter_id, price_per_minute, price_unlock,
+			              deposit, status, started_at, finished_at, amount, payment_status FROM orders LIMIT 0
+			   )
+			   AND NOT EXISTS (
+			       SELECT order_id, type, amount, request_id FROM payment_operations LIMIT 0
 			   )
 			   AND NOT EXISTS (
 			       SELECT 1 FROM unnest(ARRAY['user_id', 'scooter_id', 'zone_id',
@@ -60,9 +70,16 @@ func run(ctx context.Context) error {
 			       SELECT 1 FROM pg_catalog.pg_attribute
 			       WHERE attrelid = 'offers'::regclass
 			         AND attname = 'request_key' AND NOT attisdropped
+			   )
+			   AND has_any_column_privilege('offers', 'UPDATE')
+			   AND NOT EXISTS (
+			       SELECT 1 FROM (VALUES ('orders', 'SELECT'), ('orders', 'INSERT'), ('orders', 'UPDATE'),
+			                             ('payment_operations', 'SELECT'), ('payment_operations', 'INSERT'))
+			                   AS needed(rel, perm)
+			       WHERE has_table_privilege(to_regclass(rel), perm) IS DISTINCT FROM true
 			   )`).Scan(&ready)
 		if err != nil || !ready {
-			reply(w, http.StatusServiceUnavailable, map[string]string{"code": "DATABASE_UNAVAILABLE", "description": "offers database unavailable"})
+			reply(w, http.StatusServiceUnavailable, map[string]string{"code": "DATABASE_UNAVAILABLE", "description": "rental database unavailable"})
 			return
 		}
 		reply(w, http.StatusOK, map[string]string{"status": "ready"})
