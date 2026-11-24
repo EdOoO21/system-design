@@ -28,7 +28,8 @@ func TestOfferRetryAfterUnbillableTariff(t *testing.T) {
 			return true
 		})
 	}
-	f := startWithUnlock(math.MaxInt64)
+	// This tariff reaches MaxInt64 at five seconds and overflows at six.
+	f := startWithUnlock(math.MaxInt64 - 5)
 	f.post("u", "s").problem(t, 503, "TARIFF_UNAVAILABLE")
 	var rows int
 	if err := db.QueryRow(context.Background(), "SELECT count(*) FROM offers").Scan(&rows); err != nil || rows != 0 {

@@ -51,8 +51,15 @@ func run(ctx context.Context) error {
 		err := db.QueryRow(probe, `
 			SELECT current_setting('transaction_read_only') = 'off'
 			   AND NOT EXISTS (
-			       SELECT id, scooter_id, zone_id, price_per_minute, price_unlock,
+			       SELECT id, user_id, scooter_id, zone_id, price_per_minute, price_unlock,
 			              deposit, expires_at, user_fallback FROM offers LIMIT 0
+			   )
+			   AND NOT EXISTS (
+			       SELECT id, offer_id, user_id, scooter_id, price_per_minute, price_unlock,
+			              deposit, status, started_at, finished_at, amount, payment_status FROM orders LIMIT 0
+			   )
+			   AND NOT EXISTS (
+			       SELECT order_id, type, amount, request_id FROM payment_operations LIMIT 0
 			   )
 			   AND NOT EXISTS (
 			       SELECT 1 FROM unnest(ARRAY['user_id', 'scooter_id', 'zone_id',

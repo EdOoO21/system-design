@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,63 @@ import (
 	stub "github.com/EdOoO21/system-design/stubs/payments"
 	"github.com/google/uuid"
 )
+
+func TestRentalTripAtOfferAmountBoundary(t *testing.T) {
+	db := database(t)
+	applyMigration(t, db, "005_orders.sql")
+	applyMigration(t, db, "010_payment_operations.sql")
+	upstream := httptest.NewServer(&sources{calls: make(map[string]int), hook: func(w http.ResponseWriter, r *http.Request, _ int) bool {
+		id := r.URL.Query().Get("id")
+		switch r.URL.Path {
+		case scooterPath:
+			fmt.Fprintf(w, `{"id":%q,"zone_id":%q,"charge":100}`, id, id)
+		case userPath:
+			fmt.Fprintf(w, `{"id":%q,"has_subscription":false,"trusted":false}`, id)
+		case tariffPath:
+			minute, unlock := int64(0), int64(math.MaxInt64)
+			if id == "unbillable" {
+				minute, unlock = 60, math.MaxInt64-5
+			}
+			fmt.Fprintf(w, `{"id":%q,"price_per_minute":%d,"price_unlock":%d,"default_deposit":0}`, id, minute, unlock)
+		default:
+			return false
+		}
+		return true
+	}})
+	t.Cleanup(upstream.Close)
+	baseURL := startRentalAPI(t, buildRentalAPI(t), db.Config().ConnString(), upstream.URL)
+	checkReadiness(t, apiReadiness(baseURL), http.StatusOK, "status", "ready")
+	call := func(method, path, body string) reply {
+		return callRentalAPI(t, baseURL, method, path, "rider", body)
+	}
+	call(http.MethodPost, "/offers", `{"scooter_id":"unbillable"}`).problem(t, http.StatusServiceUnavailable, "TARIFF_UNAVAILABLE")
+	var offerCount int
+	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM offers").Scan(&offerCount); err != nil || offerCount != 0 {
+		t.Fatalf("unbillable quote stored %d offers (%v)", offerCount, err)
+	}
+
+	start := func() tripReply {
+		offer := call(http.MethodPost, "/offers", `{"scooter_id":"limit"}`).offer(t)
+		return call(http.MethodPost, "/orders/create", `{"offer_id":"`+offer.ID.String()+`"}`).
+			order(t, http.StatusCreated, "ACTIVE", "PENDING")
+	}
+	started := start()
+	if _, err := db.Exec(t.Context(), "UPDATE orders SET started_at=clock_timestamp()-interval '6 seconds' WHERE id=$1", started.ID); err != nil {
+		t.Fatal(err)
+	}
+	path := "/orders/" + started.ID.String()
+	view := call(http.MethodGet, path, "").order(t, http.StatusOK, "ACTIVE", "PENDING")
+	finish := call(http.MethodPost, path+"/finish", "").order(t, http.StatusOK, "FINISHED", "PENDING")
+	if view.Amount != math.MaxInt64 || finish.Amount != view.Amount {
+		t.Fatalf("unexpected amounts at int64 boundary: view=%d, finish=%d", view.Amount, finish.Amount)
+	}
+	var settleAmount int64
+	if err := db.QueryRow(t.Context(), "SELECT amount FROM payment_operations WHERE order_id=$1 AND type='SETTLE'", started.ID).
+		Scan(&settleAmount); err != nil || settleAmount != finish.Amount {
+		t.Fatalf("SETTLE amount %d (%v), want %d", settleAmount, err, finish.Amount)
+	}
+	start() // The finished order released the scooter.
+}
 
 func TestRentalTripFromOfferToSettlement(t *testing.T) {
 	db := database(t)

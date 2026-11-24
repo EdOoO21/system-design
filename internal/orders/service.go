@@ -163,7 +163,7 @@ func (s *Service) finish(ctx context.Context, userID string, orderID uuid.UUID) 
 			return nil
 		}
 
-		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&result.FinishedAt); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT GREATEST(clock_timestamp(), $1::timestamptz)`, startedAt).Scan(&result.FinishedAt); err != nil {
 			return err
 		}
 		amount, free, err := tripPrice(startedAt, result.FinishedAt, perMinute, unlock)

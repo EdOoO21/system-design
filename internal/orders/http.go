@@ -9,12 +9,15 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/EdOoO21/system-design/internal/payments"
 	"github.com/EdOoO21/system-design/internal/platform"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+const orderRequestTimeout = 5 * time.Second
 
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /orders/create", owned(s.handleStart))
@@ -34,7 +37,10 @@ func owned(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFu
 			writeError(w, http.StatusBadRequest, "BAD_REQUEST", "one X-User-Id is required")
 			return
 		}
-		next(w, r.WithContext(payments.WithRequestID(r.Context(), requestID)), userID)
+		// Leave time to send the error before platform.Serve's write deadline.
+		ctx, cancel := context.WithTimeout(r.Context(), orderRequestTimeout)
+		defer cancel()
+		next(w, r.WithContext(payments.WithRequestID(ctx, requestID)), userID)
 	}
 }
 
@@ -100,7 +106,7 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusConflict, "SCOOTER_BUSY", err.Error())
 	default:
 		slog.ErrorContext(r.Context(), "orders request failed", "request_id", w.Header().Get("X-Request-Id"), "error", err)
-		if databaseUnavailable(err) {
+		if errors.Is(r.Context().Err(), context.DeadlineExceeded) || databaseUnavailable(err) {
 			writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", "database unavailable")
 			return
 		}
