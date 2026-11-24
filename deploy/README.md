@@ -56,16 +56,6 @@ docker compose -f deploy/compose.yaml run --rm k6 run --summary-export=/results/
 
 ### Задержка платежей
 
-При 10 поездках/с стационарный поток составляет 20 операций `HOLD` и `SETTLE` в секунду. Для замера с задержкой провайдера поднимите два воркера и задайте задержку независимо от ошибок.
+При 10 поездках/с в очередь поступает в среднем 20 операций `HOLD` и `SETTLE` в секунду. Один воркер по умолчанию обрабатывает до 8 операций одновременно. Чтобы задать другое значение через `WORKER_CONCURRENCY`, подключите `deploy/compose.worker.yaml` вместе с основным Compose-файлом.
 
-```sh
-docker compose -f deploy/compose.yaml up -d --scale worker=2 worker
-curl -X POST http://localhost:8081/admin/faults \
-  -H 'Content-Type: application/json' \
-  -d '{"source":"payments","delay_ms":500}'
-docker compose -f deploy/compose.yaml run --rm -e RUN_ID=delay-500 -e LOAD_AUDIT_TIMEOUT=60s load-test
-curl -X POST http://localhost:8081/admin/faults \
-  -H 'Content-Type: application/json' -d '{"source":"payments"}'
-```
-
-Сравните рост и время опустошения очереди при 6 и 8 одновременных запросах на воркер после появления настройки параллелизма в части 3. Сейчас у двух воркеров по четыре запроса. При задержке 500 мс их верхняя пропускная способность без учёта БД и сети — 16 операций/с.
+На двух воркерах при задержке провайдера 500 мс и вероятности потери ответа 5% завершалось 20,06 операции/с. Все 900 поездок прошли сверку сумм, квитанций и балансов. [Команды запуска и сравнение 6 и 8 обработчиков](../README.md#параллелизм-платежей)
