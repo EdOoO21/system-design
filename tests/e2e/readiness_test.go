@@ -41,6 +41,24 @@ func TestAPIReadinessAcrossMigration(t *testing.T) {
 	}
 	checkReadiness(t, ready(), http.StatusOK, "status", "ready")
 
+	t.Run("active scooter index", func(t *testing.T) {
+		for _, ddl := range []string{
+			"DROP INDEX orders_one_active_per_scooter",
+			"CREATE INDEX orders_one_active_per_scooter ON orders (scooter_id) WHERE status = 'ACTIVE'",
+			"DROP INDEX orders_one_active_per_scooter; CREATE UNIQUE INDEX orders_one_active_per_scooter ON orders (scooter_id) WHERE status = 'FINISHED'",
+		} {
+			if _, err := db.Exec(t.Context(), ddl); err != nil {
+				t.Fatal(err)
+			}
+			checkReadiness(t, ready(), http.StatusServiceUnavailable, "code", "DATABASE_UNAVAILABLE")
+		}
+		if _, err := db.Exec(t.Context(), `DROP INDEX orders_one_active_per_scooter;
+			CREATE UNIQUE INDEX orders_one_active_per_scooter ON orders (scooter_id) WHERE status = 'ACTIVE'`); err != nil {
+			t.Fatal(err)
+		}
+		checkReadiness(t, ready(), http.StatusOK, "status", "ready")
+	})
+
 	t.Run("queue conflict key", func(t *testing.T) {
 		for _, step := range []struct {
 			ddl    string

@@ -58,6 +58,17 @@ func run(ctx context.Context) error {
 			       SELECT id, offer_id, user_id, scooter_id, price_per_minute, price_unlock,
 			              deposit, status, started_at, finished_at, amount, payment_status FROM orders LIMIT 0
 			   )
+			   AND EXISTS (
+			       SELECT 1
+			       FROM pg_catalog.pg_index i
+			       JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+			       JOIN pg_catalog.pg_attribute key ON key.attrelid = i.indrelid AND key.attnum = i.indkey[0]
+			       WHERE i.indrelid = 'orders'::regclass
+			         AND idx.relname = 'orders_one_active_per_scooter'
+			         AND i.indisunique AND i.indisvalid AND i.indisready AND i.indislive
+			         AND i.indnkeyatts = 1 AND key.attname = 'scooter_id'
+			         AND pg_catalog.pg_get_expr(i.indpred, i.indrelid) = '(status = ''ACTIVE''::text)'
+			   )
 			   AND NOT EXISTS (
 			       SELECT order_id, type, amount, request_id FROM payment_operations LIMIT 0
 			   )
