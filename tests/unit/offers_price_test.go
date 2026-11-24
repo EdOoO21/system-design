@@ -25,7 +25,8 @@ func TestPrice(t *testing.T) {
 		{"trusted", 100, 0, "1", "0.5", false, true, 50, 4500, 0},
 		{"both benefits", 100, 1, "1", "1", true, true, 100, 0, 0},
 		{"decimal cents", 100, 100, "0.29", "1", false, false, 29, 4500, 10000},
-		{"beyond float64 integer precision", 9007199254740993, 100, "1", "1", false, false, 9007199254740993, 4500, 10000},
+		// Converting the base to float64 first would round it up to 10^16 and yield 1_000_000.
+		{"beyond float64 integer precision", 9_999_999_999_999_999, 100, "0.0000000001", "1", false, false, 999_999, 4500, 10000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, u, d, err := offers.Price(tc.base, 4500, 10000, tc.charge, tc.surge, tc.discount, tc.subscribed, tc.trusted)
@@ -42,18 +43,23 @@ func TestPriceRejectsInt64Overflow(t *testing.T) {
 	}
 }
 
-func TestPriceAtFirstPaidSecond(t *testing.T) {
+func TestPriceRejectsUnbillableFares(t *testing.T) {
+	const maxElapsedSeconds = 9_435_184_819_199 // Span between finite PostgreSQL timestamptz endpoints, rounded down.
 	for _, tc := range []struct {
 		name               string
 		base, unlock       int64
 		surge, discount    string
 		subscribed, wantOK bool
 	}{
-		{"one kopeck above maximum fare", 60, math.MaxInt64 - 4, "1", "1", false, false},
-		{"exact maximum fare", 60, math.MaxInt64 - 5, "1", "1", false, true},
+		{"overflows at five seconds", 60, math.MaxInt64 - 4, "1", "1", false, false},
+		{"fits at five seconds but overflows at six", 60, math.MaxInt64 - 5, "1", "1", false, false},
+		{"exact maximum fare", 1, math.MaxInt64 - maxElapsedSeconds/60, "1", "1", false, true},
+		{"one kopeck above maximum fare", 1, math.MaxInt64 - maxElapsedSeconds/60 + 1, "1", "1", false, false},
+		{"zero minute with maximum unlock", 0, math.MaxInt64, "1", "1", false, true},
 		{"subscription waives unlock", 60, math.MaxInt64, "1", "1", true, true},
-		// Successive floors give 12 then 11 kopecks/minute. At five seconds only the unlock fee is due.
-		{"rounded minute below twelve", 11, math.MaxInt64, "1.18", "0.97", false, true},
+		{"minute alone exceeds maximum fare", math.MaxInt64, 0, "1", "1", true, false},
+		// The successive floors give 12 and then 9. A single floor would give 10.
+		{"round before checking maximum fare", 11, math.MaxInt64 - 9*maxElapsedSeconds/60, "1.18", "0.79", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, _, _, err := offers.Price(tc.base, tc.unlock, 900, 27, tc.surge, tc.discount, tc.subscribed, false)
