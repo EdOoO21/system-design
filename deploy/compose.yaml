@@ -1,0 +1,145 @@
+name: scooter-rental
+
+x-app: &app
+  image: scooter-rental:local
+  pull_policy: never
+  restart: unless-stopped
+
+x-migration: &migration
+  image: postgres:17-alpine
+  depends_on:
+    postgres:
+      condition: service_healthy
+  volumes:
+    - ./migrate.sh:/deploy/migrate.sh:ro
+    - ../migrations:/migrations:ro
+  entrypoint:
+    - /bin/sh
+    - -ec
+    - tr -d '\r' < /deploy/migrate.sh | /bin/sh
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres_demo
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate-rental:
+    <<: *migration
+    environment: &migration-env
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: postgres_demo
+      PGCONNECT_TIMEOUT: 5
+      MIGRATION_DATABASE: rental
+
+  migrate-payments:
+    <<: *migration
+    restart: on-failure
+    environment:
+      <<: *migration-env
+      MIGRATION_DATABASE: payments
+
+  stubs:
+    <<: *app
+    command: [external-stubs]
+    environment:
+      PAYMENTS_DATABASE_URL: postgres://payments:payments_demo@postgres:5432/payments?sslmode=disable
+    ports:
+      - '127.0.0.1:${STUBS_PORT:-8081}:8081'
+
+  api:
+    <<: *app
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: app
+    command: [rental-api]
+    depends_on:
+      migrate-rental:
+        condition: service_completed_successfully
+      stubs:
+        condition: service_started
+    environment:
+      RENTAL_DATABASE_URL: postgres://rental:rental_demo@postgres:5432/rental?sslmode=disable
+      SOURCES_URL: http://stubs:8081
+    ports:
+      - '127.0.0.1:${API_PORT:-8080}:8080'
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/ready']
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  worker:
+    <<: *app
+    command: [rental-worker]
+    depends_on:
+      migrate-rental:
+        condition: service_completed_successfully
+      stubs:
+        condition: service_started
+    environment:
+      RENTAL_DATABASE_URL: postgres://rental:rental_demo@postgres:5432/rental?sslmode=disable
+      PAYMENTS_URL: http://stubs:8081
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - '127.0.0.1:${PROMETHEUS_PORT:-9090}:9090'
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    depends_on:
+      - prometheus
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: 'true'
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - '127.0.0.1:${GRAFANA_PORT:-3000}:3000'
+
+  k6:
+    image: grafana/k6:1.0.0
+    profiles: [load]
+    environment:
+      API_URL: http://api:8080
+      STUBS_URL: http://stubs:8081
+      WORKER_URL: http://worker:9090
+    volumes:
+      - ../k6:/scripts:ro
+      - ./results:/results
+
+  load-test:
+    image: scooter-rental-load:local
+    profiles: [load]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: load-test
+    pull_policy: never
+    environment:
+      API_URL: http://api:8080
+      RENTAL_DATABASE_URL: postgres://rental:rental_demo@postgres:5432/rental?sslmode=disable
+      PAYMENTS_DATABASE_URL: postgres://payments:payments_demo@postgres:5432/payments?sslmode=disable
+    volumes:
+      - ../k6:/scripts:ro
+      - ./results:/results
+
+volumes:
+  postgres-data:
+  prometheus-data:
+  grafana-data:

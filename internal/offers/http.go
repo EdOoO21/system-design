@@ -33,7 +33,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 			slog.DebugContext(r.Context(), "offer response interrupted", "error", err)
 		}
 		elapsed := time.Since(start)
-		s.observeOffer(status, elapsed)
+		s.ObserveHTTP("POST /offers", status, elapsed)
 		log := slog.Default()
 		if o, ok := response.(Offer); ok {
 			log = log.With("offer_id", o.ID)

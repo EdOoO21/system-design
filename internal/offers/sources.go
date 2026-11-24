@@ -102,7 +102,7 @@ func New(ctx context.Context, db *pgxpool.Pool, sourcesURL string) *Service {
 		},
 	}
 	s.config.Store(&config{Surge: "1", Discount: "1", TTL: 600, loadedAt: time.Now(), defaults: true})
-	s.metrics = newMetrics(s.config.Load)
+	s.metrics = newMetrics(s.config.Load, db)
 	s.refresh(ctx)
 	go func() {
 		ticker := time.NewTicker(time.Minute)

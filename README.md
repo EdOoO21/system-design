@@ -21,6 +21,8 @@
 
 Результаты проверок собраны в [отчёте о тестировании](docs/testing-report.md).
 
+Для запуска API, воркера, заглушек, PostgreSQL и мониторинга используйте [стенд Docker Compose](deploy/README.md).
+
 ## Платежи
 
 Для запуска платёжной заглушки примените `migrations/payments/001_provider.sql` в базе `payments`.
