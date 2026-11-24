@@ -4,8 +4,11 @@ global:
 
 scrape_configs:
   - job_name: rental-api
-    static_configs:
-      - targets: ['api:8080']
+    dns_sd_configs:
+      - names: ['api']
+        type: A
+        port: 8080
+        refresh_interval: 5s
   - job_name: rental-worker
     dns_sd_configs:
       - names: ['worker']
