@@ -18,7 +18,6 @@ const (
 )
 
 // Register mounts only the payment module on the shared external-stubs mux.
-// TODO(team 4): supply the current payment fault from POST /admin/faults via New.
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /payments/operations", s.serve)
 }
@@ -46,7 +45,10 @@ func (s *Service) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var mode Fault
 	if s.fault != nil {
-		mode = s.fault(req)
+		mode = s.fault(r.Context(), req)
+		if r.Context().Err() != nil {
+			return
+		}
 	}
 	if mode == BeforeExecution {
 		respond(w, 503, payments.NotExecuted)
