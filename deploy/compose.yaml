@@ -87,7 +87,7 @@ services:
       stubs:
         condition: service_started
     environment:
-      RENTAL_DATABASE_URL: postgres://rental:rental_demo@postgres:5432/rental?sslmode=disable
+      RENTAL_DATABASE_URL: postgres://rental:rental_demo@postgres:5432/rental?sslmode=disable&transaction_timeout=3s
       PAYMENTS_URL: http://stubs:8081
 
   prometheus:
